@@ -29,6 +29,17 @@ class WP5PagingJumpTest {
         listOf(floor(p * 10L + 1, p), floor(p * 10L + 2, p + 1)), p, total,
     )
 
+    /**
+     * 主楼也必须注入（2026-11-25 教训）：此前四个用例只替换了取楼层函数，取主楼走的是
+     * 真实网络——论坛接口域名证书过期时主楼取不到、楼层加载根本不触发，R1/R4 直接失败，
+     * R2/R3 则因为断言空过而「通过」。单元测试不得依赖真实网络，与 Q1NavigationTest 同口径。
+     */
+    private fun op(tid: Long) = ThreadRepository.ThreadOP(
+        tid = tid, pid = tid, fid = 9L, title = "t", contentHtml = "", authorName = null,
+        authorId = 7L, avatarUrl = null, createTime = null, viewCount = null,
+        replyCount = null, pics = emptyList(),
+    )
+
     private suspend fun await(vm: ThreadViewModel, ticks: Int = 400, cond: () -> Boolean) {
         var n = 0
         while (!cond() && n++ < ticks) delay(5)
@@ -39,6 +50,7 @@ class WP5PagingJumpTest {
         val calls = mutableListOf<Int>()
         val vm = ThreadViewModel(
             CoroutineScope(Dispatchers.Unconfined),
+            fetchOp = { t, _ -> op(t) },
             fetchFloors = { _, p, _, _ ->
                 calls.add(p)
                 if (p == 2 && calls.count { it == 2 } == 1) null  // p2 首败
@@ -65,6 +77,7 @@ class WP5PagingJumpTest {
         var p2Fails = 0
         val vm = ThreadViewModel(
             CoroutineScope(Dispatchers.Unconfined),
+            fetchOp = { t, _ -> op(t) },
             fetchFloors = { _, p, _, _ ->
                 if (p == 2 && p2Fails == 0) { p2Fails++; null }  // 首败
                 else page(p, 4)
@@ -83,6 +96,7 @@ class WP5PagingJumpTest {
         var requestCount = 0
         val vm = ThreadViewModel(
             CoroutineScope(Dispatchers.Unconfined),
+            fetchOp = { t, _ -> op(t) },
             fetchFloors = { _, p, _, _ -> requestCount++; page(p, 1) },
             jumpPollMs = 1,
         )
@@ -98,6 +112,7 @@ class WP5PagingJumpTest {
     fun `R4 尾行状态机单一所有权`() = runBlocking {
         val vm = ThreadViewModel(
             CoroutineScope(Dispatchers.Unconfined),
+            fetchOp = { t, _ -> op(t) },
             fetchFloors = { _, p, _, _ -> page(p, 3) },
             jumpPollMs = 1,
         )

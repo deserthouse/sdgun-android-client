@@ -233,8 +233,18 @@ fun LoginScreen(
                                 error = r.msg ?: "需要图形验证码"
                             }
                             is SdApi.LoginResult.Failed -> error = r.msg
-                            is SdApi.LoginResult.NetworkError ->
-                                error = "网络异常，请稍后重试（${r.throwable.javaClass.simpleName}）"
+                            is SdApi.LoginResult.NetworkError -> {
+                                // 三态里的「网络」态：只可能是连接层问题（断网、超时、证书）。
+                                // 异常类名只进调试日志，不摆给用户看——工单 01 用户看到的就是
+                                // 「IllegalArgumentException」这类类名。服务端拒绝与密码错误走 Failed。
+                                if (io.github.deserthouse.sdgun.BuildConfig.DEBUG) {
+                                    android.util.Log.d(
+                                        "SDGunLogin",
+                                        "login network error: ${r.throwable.javaClass.name}: ${r.throwable.message}",
+                                    )
+                                }
+                                error = "网络异常，请检查网络后重试"
+                            }
                         }
                         busy = false
                     }

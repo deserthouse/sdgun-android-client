@@ -117,11 +117,31 @@ object SdApi {
 
     private fun avdProxy(): java.net.Proxy? = runCatching {
         val resolver = appContext?.contentResolver ?: return null
-        val host = android.provider.Settings.Global.getString(resolver, "http_proxy") ?: return null
-        if (host.isBlank()) return null
-        val (h, p) = host.split(":").let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: 80) }
-        java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(h, p))
+        parseProxy(android.provider.Settings.Global.getString(resolver, "http_proxy"))
     }.getOrNull()
+
+    /**
+     * 系统代理设置的文本 → 代理对象（纯函数，JVM 可测）。没有设置、空白、`:0` 都等于「没有代理」。
+     * `:0` 是系统表示「代理已清除」的写法：它不是空值，照字面解析会得到一个地址为空、
+     * 端口为 0 的代理，连接必然失败——用户明明没有代理却看到「网络异常」
+     * （工单 01 上机复查时发现的相邻缺口）。
+     */
+    internal fun parseProxy(setting: String?): java.net.Proxy? {
+        val host = setting?.trim().orEmpty()
+        if (host.isEmpty()) return null
+        val (h, p) = host.split(":").let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: 80) }
+        if (h.isBlank() || p <= 0) return null
+        return java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress(h, p))
+    }
+
+    /**
+     * 连接对象的单独出口（不触网，JVM 可测）。
+     * 系统配了 HTTP 代理就走带代理的重载；没配（普通手机都是这样）必须用无参重载——
+     * 把 null 传给 openConnection(proxy) 会直接抛 IllegalArgumentException（工单 01：
+     * 2.3.0 用户无代理登录即崩）。App 里其余请求都用无参重载，只有这一处曾漏掉。
+     */
+    internal fun openConnection(url: URL, proxy: java.net.Proxy?): HttpURLConnection =
+        (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
 
     private fun request(
         url: String,
@@ -130,7 +150,7 @@ object SdApi {
         utdid: String,
         token: String?,
     ): ApiResponse = withApiHeaders(utdid, token) { ua, ssKey ->
-        val conn = (URL(url).openConnection(avdProxy()) as HttpURLConnection).apply {
+        val conn = openConnection(URL(url), avdProxy()).apply {
             requestMethod = method
             connectTimeout = 12000
             readTimeout = 15000

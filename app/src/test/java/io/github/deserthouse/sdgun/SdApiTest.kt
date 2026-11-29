@@ -3,8 +3,11 @@ package io.github.deserthouse.sdgun
 import io.github.deserthouse.sdgun.core.network.SdApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * R-A1 协议核心纯函数。sig 向量用独立口径预计算（Python hashlib，同盐同串）；
@@ -81,4 +84,51 @@ class SdApiTest {
         assertEquals("https://mag1.sdgun.net/captcha?time=1790000000123", u)
         assertTrue("不同 epoch 必须产生不同 URL（刷新换图）", u != SdApi.captchaUrl(1790000000456L))
     }
+
+    @Test
+    fun `no system proxy opens a plain connection instead of throwing`() {
+        // 工单 01 反例：系统没配代理（普通手机都是这样）时，null 被传给 openConnection(proxy)，
+        // 直接抛 IllegalArgumentException，用户看到的就是这个类名。
+        val conn = SdApi.openConnection(URL("https://example.invalid/"), null)
+        assertTrue(conn is javax.net.ssl.HttpsURLConnection)
+    }
+
+    @Test
+    fun `explicit system proxy is honoured`() {
+        // 不触网：自定义协议处理器把实际收到的代理对象带出来
+        val expected = java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("10.0.2.2", 8888))
+        val handler = object : java.net.URLStreamHandler() {
+            override fun openConnection(u: URL?): HttpURLConnection =
+                throw UnsupportedOperationException("went through the no-proxy overload")
+            override fun openConnection(u: URL?, p: java.net.Proxy?): HttpURLConnection = throw ProxySeen(p!!)
+        }
+        val seen = try {
+            SdApi.openConnection(URL("rec", "example.invalid", -1, "/", handler), expected)
+            null
+        } catch (e: ProxySeen) {
+            e.proxy
+        }
+        assertEquals(expected, seen)
+    }
+
+    @Test
+    fun `proxy setting text - unset, blank and the cleared form all mean no proxy`() {
+        // 工单 01 相邻缺口：`:0` 是系统清除代理后留下的写法，不是空值；照字面解析会得到
+        // 一个地址为空、端口为 0 的代理，连接必然失败，用户却并没有配代理。
+        assertNull(SdApi.parseProxy(null))
+        assertNull(SdApi.parseProxy(""))
+        assertNull(SdApi.parseProxy("   "))
+        assertNull(SdApi.parseProxy(":0"))
+        assertNull(SdApi.parseProxy(":"))
+    }
+
+    @Test
+    fun `proxy setting text - host and port are honoured, a bare host defaults to port 80`() {
+        val p = SdApi.parseProxy("10.0.2.2:8888")!!
+        assertEquals(java.net.Proxy.Type.HTTP, p.type())
+        assertEquals(java.net.InetSocketAddress("10.0.2.2", 8888), p.address())
+        assertEquals(java.net.InetSocketAddress("proxy.lan", 80), SdApi.parseProxy("proxy.lan")!!.address())
+    }
+
+    private class ProxySeen(val proxy: java.net.Proxy) : RuntimeException()
 }
