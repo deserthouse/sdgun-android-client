@@ -25,7 +25,8 @@ class NewsCoverTest {
     fun `cover resolves from real api field names`() {
         val item = NewsRepository.parseItem(rowJson())
         assertNotNull("coverUrl is null - covers never render (C1)", item)
-        assertEquals("http://picapp.sdgun.net/pic/a.jpg", item!!.coverUrl)
+        // A0-4（2026-11-30）：封面地址走统一规范化——picapp 的明文地址升级为 https（实测 https 通；明文地址在部分网络上取不到）
+        assertEquals("https://picapp.sdgun.net/pic/a.jpg", item!!.coverUrl)
     }
 
     @Test

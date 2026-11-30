@@ -173,57 +173,25 @@ private fun BoardRow(
     }
 }
 
-/** 板块图标：icon_url 小图有界解码；无图/失败=语义占位（A24-07）。 */
+/**
+ * 板块图标：取到真图就画；没给地址、或取不到（个别图标在服务器上本来就是 404）才退回板块名首字。
+ * 地址规范化与缓存在 core.image——此前直接拿原始地址去取，站点域名下的明文地址全被应用自己拦掉（A-02）。
+ */
 @Composable
 fun BoardIcon(url: String?, fallbackName: String = "") {
-    var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(url) {
-        if (url == null) {
-            failed = true
-            return@LaunchedEffect
-        }
-        bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 12000
-                try {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (e: Exception) {
-                null
-            }
-        }
-        if (bitmap == null) failed = true
-    }
     val shape = RoundedCornerShape(10.dp)
-    androidx.compose.foundation.layout.Box(
-        Modifier.size(48.dp).background(
-            MaterialTheme.colorScheme.surfaceVariant,
-            shape,
-        ),
-        contentAlignment = Alignment.Center,
+    io.github.deserthouse.sdgun.core.image.RemoteImage(
+        url = url,
+        modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, shape),
+        shape = shape,
+        contentDescription = "板块图标",
+        maxEdge = 256,
     ) {
-        val bmp = bitmap
-        when {
-            bmp != null -> androidx.compose.foundation.Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "板块图标",
-                modifier = Modifier.size(44.dp).clip(shape),
-            )
-            failed -> Text(
-                // R5（V01/N5）：占位=板块名首字符（语义化，替换重复「板块」二字）
-                fallbackName.take(1).ifBlank { "版" },
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            else -> androidx.compose.material3.CircularProgressIndicator(
-                Modifier.size(20.dp), strokeWidth = 2.dp)
-        }
+        Text(
+            // R5（V01/N5）：占位=板块名首字符（语义化，替换重复「板块」二字）
+            fallbackName.take(1).ifBlank { "版" },
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

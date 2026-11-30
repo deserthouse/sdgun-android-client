@@ -37,6 +37,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -49,23 +51,13 @@ import io.github.deserthouse.sdgun.data.repository.ThreadRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 头像占位：首字母圆标（暂未引入图片库）；modifier 给调用方加点击等语义。 */
+/**
+ * 头像：有真图画真图，没有画首字母圆标（A-01：此前这里只有首字母、根本不取头像；规则与加载在 core.image）。
+ * modifier 给调用方加点击等语义。
+ */
 @Composable
-fun AvatarPlaceholder(name: String?, sizeDp: Dp, modifier: Modifier = Modifier) {
-    Box(
-        modifier
-            .size(sizeDp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            name?.firstOrNull()?.toString() ?: "?",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
+fun AvatarPlaceholder(url: String?, name: String?, sizeDp: Dp, uid: Long = 0, modifier: Modifier = Modifier) =
+    io.github.deserthouse.sdgun.core.image.UserAvatar(url, name, sizeDp, uid, modifier)
 
 /**
  * A-8（AD09）：把一个子项的宽度上限压到所在行剩余宽度的 [fraction]（配合 maxLines=1 + 省略号）。
@@ -97,6 +89,9 @@ fun BlockView(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
+
+        // 单独出现的表情块（正常渲染路径里它和前后文字合成了一个段落，见 RichParagraph）
+        is ContentBlock.Emotion -> RichParagraph(listOf(block))
 
         is ContentBlock.Image -> PostImage(block.url) {
             onOpenImage(group, group.indexOf(block.url).coerceAtLeast(0))
@@ -305,6 +300,49 @@ fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
     return sample
 }
 
+private const val EMOTION_ID = "emotion"
+
+/**
+ * A0-5：一个段落——文字按原样，表情嵌在它出现的位置上，大小跟着正文字号走（1.4 倍行高方块，裁切显示）。
+ * 表情图走统一的小图加载器；取不到时留同尺寸的空白，不把文字挤乱。
+ */
+@Composable
+fun RichParagraph(part: List<ContentBlock>, modifier: Modifier = Modifier) {
+    val annotated = remember(part) {
+        buildAnnotatedString {
+            part.forEach { p ->
+                when (p) {
+                    is ContentBlock.Text -> append(p.text)
+                    is ContentBlock.Emotion -> appendInlineContent(EMOTION_ID, p.url)   // 第二个参数就是交给下面画图的地址
+                    else -> {}
+                }
+            }
+        }
+    }
+    val style = MaterialTheme.typography.bodyMedium
+    // 表情的大小跟着正文字号走（占位的宽高要用文字单位；画图时再换成 dp）
+    val sizeEm: androidx.compose.ui.unit.TextUnit = style.fontSize * 1.4f
+    val sizeDp = with(androidx.compose.ui.platform.LocalDensity.current) { sizeEm.toDp() }
+    Text(
+        text = annotated,
+        style = style,
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        inlineContent = mapOf(
+            EMOTION_ID to androidx.compose.foundation.text.InlineTextContent(
+                androidx.compose.ui.text.Placeholder(sizeEm, sizeEm, androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter),
+            ) { url ->
+                io.github.deserthouse.sdgun.core.image.RemoteImage(
+                    url = url,
+                    modifier = Modifier.size(sizeDp),
+                    shape = androidx.compose.ui.graphics.RectangleShape,
+                    contentDescription = "表情",
+                    maxEdge = 128,
+                ) {}
+            },
+        ),
+    )
+}
+
 /** 楼层卡（A70-04 块化）：楼层号+作者+内容块（图文交错）+时间/赞（G4 点赞按钮化）。 */
 @Composable
 fun FloorCard(
@@ -329,7 +367,7 @@ fun FloorCard(
             // A-2（AD02）：头像和名字都能点，进作者的资料页；没有作者编号的（匿名）不可点
             val uid = floor.authorId ?: 0L
             AvatarPlaceholder(
-                floor.authorName, 28.dp,
+                floor.avatarUrl, floor.authorName, 28.dp, uid,
                 modifier = Modifier.clickable(enabled = uid > 0) { onOpenUser(uid) },
             )
             Spacer(Modifier.width(6.dp))
@@ -405,8 +443,13 @@ fun FloorCard(
             }
             Spacer(Modifier.height(4.dp))
         }
-        blocks.forEach { block ->
-            BlockView(block, group, onOpenImage, onOpenUrl, onDownloadAttachment)
+        // A0-5：文字与表情合成段落行内排，其余块各自渲染
+        groupInlineBlocks(blocks).forEach { part ->
+            if (part[0] is ContentBlock.Text || part[0] is ContentBlock.Emotion) {
+                RichParagraph(part)
+            } else {
+                BlockView(part[0], group, onOpenImage, onOpenUrl, onDownloadAttachment)
+            }
         }
         Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             floor.createTime?.let {

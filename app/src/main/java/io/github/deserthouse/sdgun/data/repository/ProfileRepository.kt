@@ -225,12 +225,17 @@ object ProfileRepository {
         val extra: String?,
     )
 
+    /** A0-7：用户主页上的三个计数（帖 / 粉丝 / 关注） */
+    data class UserCounts(val threads: Long?, val fans: Long?, val following: Long?)
+
     data class MessageGroup(
         val id: String,
         val name: String,
         val count: Int,
         /** R3：对方 uid（userMessageList 参数）；<=0=合成/未知（真链分支不触发） */
         val uid: Long = 0L,
+        /** A0-1：对方头像（接口给了就用；没给时界面按 uid 向论坛头像接口取） */
+        val head: String? = null,
     )
 
     /** 解析 getUserInfo 明文 dict → UserProfile（纯函数，JVM 可测） */
@@ -463,6 +468,34 @@ object ProfileRepository {
         }
 
 
+    private const val USER_HOME = "https://mag1.sdgun.net/mag/user/v5/user/userHome"
+
+    /**
+     * A0-7：userHome v5 的计数（2026-11-03 soak 实测键名：data.fans_count / follow_count / showTopicNumber）。
+     * 纯函数，JVM 可测；拒绝（success=false，游客就是这样）或形状不对返回 null。
+     */
+    fun parseUserCounts(json: String): UserCounts? {
+        return try {
+            val obj = JSONObject(json)
+            if (obj.has("success") && !obj.optBoolean("success", false)) return null
+            val d = obj.optJSONObject("data") ?: return null
+            UserCounts(
+                threads = d.optLong("showTopicNumber", -1L).takeIf { it >= 0 },
+                fans = d.optLong("fans_count", -1L).takeIf { it >= 0 },
+                following = d.optLong("follow_count", -1L).takeIf { it >= 0 },
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** A0-7：取别人的主页计数；没登录（游客）直接 null，不发请求 */
+    suspend fun fetchUserCounts(token: String, uid: Long): UserCounts? =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank() || uid <= 0) return@withContext null
+            get("$USER_HOME?uid=$uid", token)?.let { parseUserCounts(it) }
+        }
+
     fun parseMessageGroups(json: String): List<MessageGroup>? {
         return try {
             val obj = JSONObject(json)
@@ -476,6 +509,9 @@ object ProfileRepository {
                     count = o.optInt("count", 0),
                     // R3：组行 uid（官 APK LetterChatActivity 入参形态；缺失=0 不可进真链）
                     uid = o.optLong("uid", o.optLong("to_user_id", 0L)),
+                    head = listOf("head", "avatar", "user_head", "icon").firstNotNullOfOrNull { k ->
+                        o.optString(k).takeIf { it.startsWith("http") }
+                    },
                 )
             }
         } catch (e: Exception) { null }

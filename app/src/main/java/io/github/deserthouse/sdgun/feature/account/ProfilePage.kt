@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,7 +65,16 @@ fun ProfilePage(
                     val p = state.value as ProfileRepository.UserProfile
                     Column(Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(p.name, style = MaterialTheme.typography.headlineSmall)
+                        // A0-1：本人头像用真图（此前「我的」页连头像都没有）
+                        androidx.compose.foundation.layout.Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                url = p.head, name = p.name, sizeDp = 56.dp, uid = p.userId,
+                            )
+                            androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
+                            Text(p.name, style = MaterialTheme.typography.headlineSmall)
+                        }
                         p.groupName?.let { Text("用户组：$it", style = MaterialTheme.typography.bodyMedium) }
                         p.score?.let { Text("积分：$it", style = MaterialTheme.typography.bodyMedium) }
                         p.sign?.let { Text("签名：$it", style = MaterialTheme.typography.bodySmall,

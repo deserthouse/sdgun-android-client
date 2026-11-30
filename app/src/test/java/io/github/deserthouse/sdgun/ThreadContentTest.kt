@@ -27,6 +27,7 @@ class ThreadContentTest {
                     is ContentBlock.Video -> "v"
                     is ContentBlock.Attachment -> "a"
                     is ContentBlock.Link -> "l"
+                    is ContentBlock.Emotion -> "e"   // A0-5：表情块（本例的图片都在 pic.example，不是表情）
                 }
             },
         )
@@ -54,15 +55,25 @@ class ThreadContentTest {
     }
 
     @Test
-    fun `表情图跳过不产生块`() {
-        // 本站两套表情路径：Discuz smiley + mag1 /public/emotion/（CDN 404 实证）
+    fun `表情图不进图片块，而是表情块（此前被整个丢掉）`() {
+        // 本站两套表情路径：Discuz smiley + mag1 /public/emotion/（后者 2026-11-30 实测 200）。
+        // 旧口径是「跳过不产生块」——帖子里的表情在安卓上于是全部不见（A0-5，用户真机打回）；
+        // 现在是独立的表情块，渲染时嵌在文字里，不进图片查看器的图组。
         val html = "文字<img src=\"https://bbs.sdgun.com.cn/static/image/smiley/doge.gif\">中" +
             "<img src=\"https://shuidan.app1.magcloud.net/public/emotion/face_002.png\">后继"
         val blocks = parseContentBlocks(1L, html)
         assertTrue(blocks.none { it is ContentBlock.Image })
+        assertEquals(listOf("t", "e", "t", "e", "t"), blocks.map {
+            when (it) {
+                is ContentBlock.Text -> "t"
+                is ContentBlock.Emotion -> "e"
+                else -> "?"
+            }
+        })
         assertEquals("文字", (blocks[0] as ContentBlock.Text).text)
-        assertEquals("中", (blocks[1] as ContentBlock.Text).text)
-        assertEquals("后继", (blocks[2] as ContentBlock.Text).text)
+        assertEquals("中", (blocks[2] as ContentBlock.Text).text)
+        assertEquals("后继", (blocks[4] as ContentBlock.Text).text)
+        assertTrue(imageUrls(blocks).isEmpty())
     }
 
     @Test

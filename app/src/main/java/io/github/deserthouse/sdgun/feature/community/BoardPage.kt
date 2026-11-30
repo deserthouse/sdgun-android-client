@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,6 +78,8 @@ fun BoardPage(
     currentTypeId: String = "",
     onFilterChange: ((String, String) -> Unit)? = null,
     onPostThread: (() -> Unit)? = null,
+    /** A0-6：点行里的头像或作者名，进这位作者的资料页 */
+    onOpenAuthor: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
@@ -179,7 +182,7 @@ fun BoardPage(
                 is UiState.Stale<*> -> {
                     val pr = state.stale as? BoardListRepository.PageResult
                     if (pr != null) {
-                        BoardRowsList(pr, onOpenThread, onLoadMore, listState, staleError = state.error)
+                        BoardRowsList(pr, onOpenThread, onLoadMore, listState, onOpenAuthor, staleError = state.error)
                     }
                 }
 
@@ -192,7 +195,7 @@ fun BoardPage(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },
                         ) {
-                            BoardRowsList(pr, onOpenThread, onLoadMore, listState, isLoadingMore = isLoadingMore)
+                            BoardRowsList(pr, onOpenThread, onLoadMore, listState, onOpenAuthor, isLoadingMore = isLoadingMore)
                         }
                     }
                 }
@@ -255,6 +258,7 @@ private fun BoardRowsList(
     onOpenThread: (Long, String) -> Unit,
     onLoadMore: (() -> Unit)?,
     listState: LazyListState,
+    onOpenAuthor: (Long) -> Unit = {},
     staleError: String? = null,
     isLoadingMore: Boolean = false,
 ) {
@@ -282,7 +286,7 @@ private fun BoardRowsList(
             }
         }
         items(pr.rows, key = { it.tid }) { row ->
-            ThreadRowItem(row) { onOpenThread(row.tid, row.title) }
+            ThreadRowItem(row, onOpenAuthor) { onOpenThread(row.tid, row.title) }
         }
         if (onLoadMore != null && pr.page < pr.totalPages) {
             item(key = "load_more") {
@@ -298,8 +302,10 @@ private fun BoardRowsList(
 @Composable
 private fun ThreadRowItem(
     row: BoardListRepository.ThreadRow,
+    onOpenAuthor: (Long) -> Unit = {},
     onClick: () -> Unit,
 ) {
+    val authorId = row.authorId ?: 0L
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         onClick = onClick,
@@ -314,8 +320,11 @@ private fun ThreadRowItem(
                 Spacer(Modifier.height(4.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 头像 36dp（无图=首字语义占位，复用 BoardIcon）
-                BoardIcon(url = row.avatarUrl, fallbackName = row.authorName ?: row.title)
+                // 头像 36dp：真图（A-01），没有才退回首字；点头像进作者资料页（A0-6）
+                io.github.deserthouse.sdgun.core.image.UserAvatar(
+                    url = row.avatarUrl, name = row.authorName ?: row.title, sizeDp = 36.dp, uid = authorId,
+                    modifier = Modifier.clickable(enabled = authorId > 0) { onOpenAuthor(authorId) },
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -361,9 +370,11 @@ private fun ThreadRowItem(
             // meta 独立一行（阅读语义去重：N 阅读）
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.authorName?.let {
+                    // A0-6：作者名可点，进作者资料页
                     Text(it, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(enabled = authorId > 0) { onOpenAuthor(authorId) })
                 }
                 row.replyCount?.let {
                     Text("回复 $it", style = MaterialTheme.typography.labelSmall,
@@ -401,63 +412,18 @@ private fun RowBadge(text: String, color: androidx.compose.ui.graphics.Color) {
     }
 }
 
-/** WP2-A：有界行封面（88×60，解码降采样，失败不留洞） */
+/** WP2-A：有界行封面（88×60）。走统一的小图加载器（地址规范化 + 缓存，A-01）；取不到时留空框。 */
 @Composable
 private fun RowCover(url: String) {
-    var bitmap by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null)
-    }
-    var failed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(url) {
-        bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 12000
-                try {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (e: Exception) {
-                null
-            }
-        }
-        if (bitmap == null) failed = true
-    }
-    val bmp = bitmap
-    if (bmp != null) {
-        androidx.compose.foundation.Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = null,
-            modifier = Modifier
-                .width(88.dp)
-                .height(60.dp)
-                .clip(MaterialTheme.shapes.small),
-        )
-    } else if (!failed) {
-        Box(
-            Modifier
-                .width(88.dp)
-                .height(60.dp)
-                .clip(MaterialTheme.shapes.small)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
-    } else {
-        Box(
-            Modifier
-                .width(88.dp)
-                .height(60.dp)
-                .clip(MaterialTheme.shapes.small),
-        ) {
-            Text(
-                "图",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.Center),
-            )
-        }
-    }
+    val shape = MaterialTheme.shapes.small
+    io.github.deserthouse.sdgun.core.image.RemoteImage(
+        url = url,
+        modifier = Modifier
+            .width(88.dp)
+            .height(60.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape),
+        shape = shape,
+        contentDescription = "缩略图",
+        maxEdge = 256,
+    ) {}
 }

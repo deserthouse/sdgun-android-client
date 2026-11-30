@@ -306,8 +306,13 @@ fun ThreadPage(
                             onOpenUser = onOpenUser,
                         )
                     }
-                    items(opBlocks, key = { it.key }) { block ->
-                        BlockView(block, opGroup, openViewer, onOpenUrl, onDownloadAttachment)
+                    // A0-5：文字与表情合成段落行内排，其余块各自渲染
+                    items(groupInlineBlocks(opBlocks), key = { it.first().key }) { part ->
+                        if (part[0] is ContentBlock.Text || part[0] is ContentBlock.Emotion) {
+                            RichParagraph(part)
+                        } else {
+                            BlockView(part[0], opGroup, openViewer, onOpenUrl, onDownloadAttachment)
+                        }
                     }
                     item(key = "controls") {
                         FloorControls(
@@ -506,7 +511,7 @@ private fun OpHeader(
             // A-2（AD02）：楼主的头像和名字都能点，进资料页；没有作者编号的（匿名）不可点
             val uid = op.authorId ?: 0L
             AvatarPlaceholder(
-                op.authorName, 36.dp,
+                op.avatarUrl, op.authorName, 36.dp, uid,
                 modifier = Modifier.clickable(enabled = uid > 0) { onOpenUser(uid) },
             )
             Spacer(Modifier.width(8.dp))

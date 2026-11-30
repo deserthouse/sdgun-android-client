@@ -187,6 +187,10 @@ fun SearchPage(
                         items(st.value as List<BoardListRepository.TopicSearchRow>,
                             key = { it.link ?: it.name }) { row ->
                             ListItem(
+                                // A0-1：圈子图标 / 用户头像用真图（此前只有文字）
+                                leadingContent = {
+                                    BoardIcon(url = row.icon, fallbackName = row.name)
+                                },
                                 headlineContent = { Text(row.name) },
                                 supportingContent = { row.link?.let { Text(it, maxLines = 1) } },
                                 // WP3/A1104-S04：圈行真实点击（link→openLink 链=TargetParser 原生升级）；
@@ -221,7 +225,13 @@ fun SearchPage(
                         items(st.value as List<ProfileRepository.PersonItem>,
                             key = { it.userId }) { u ->
                             ListItem(
+                                leadingContent = {
+                                    io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                        url = u.head, name = u.name, sizeDp = 40.dp, uid = u.userId,
+                                    )
+                                },
                                 headlineContent = { Text(u.name) },
+                                supportingContent = { u.extra?.let { Text(it, maxLines = 1) } },
                                 modifier = Modifier.fillMaxWidth()
                                     .clickable(enabled = u.userId > 0) { onOpenUser(u.userId) },
                             )

@@ -49,7 +49,8 @@ class UserReviewAndroidFixesTest {
     @Test
     fun `别的 hosts 的明文地址原样返回，不替没验证过的主机做主`() {
         assertEquals("http://sdgun.ymgames.com.cn/a.jpg", resolveImageUrl("http://sdgun.ymgames.com.cn/a.jpg"))
-        assertEquals("http://picapp.sdgun.net/a.jpg", resolveImageUrl("http://picapp.sdgun.net/a.jpg"))
+        // picapp.sdgun.net 原先也在这里（不升级）：2026-11-30 抽样实测它的 https 通，已加进已验证清单——见 ImageUrlsTest
+        assertEquals("http://img.example.com/a.jpg", resolveImageUrl("http://img.example.com/a.jpg"))
         assertEquals("http://evil.example/x.jpg", resolveImageUrl("http://evil.example/x.jpg"))
         // 只是后缀里带着 sdgun 字样，不是站点域名
         assertEquals("http://notsdgun.com.cn/x.jpg", resolveImageUrl("http://notsdgun.com.cn/x.jpg"))

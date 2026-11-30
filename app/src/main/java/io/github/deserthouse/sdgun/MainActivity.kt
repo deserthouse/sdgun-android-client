@@ -408,6 +408,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     hasMore = vm.hasMore(channel),
                     loadingMore = vm.loadingMore(channel),
                     onLoadMore = { vm.loadMore(channel) },
+                    // A0-6：卡片上点作者头像或名字 → 这位作者的资料页
+                    onOpenAuthor = { uid -> if (uid > 0) navController.navigate("user/$uid") },
                     // A-5（AD06）：各频道的滚动位置由导航图之外持有，返回时回到原来那张卡
                     listStates = focusListStates,
                     modifier = Modifier.fillMaxSize(),
@@ -532,6 +534,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         orders = emptyList(), threadTypes = emptyList(),
                     ),
                     onOpenThread = { tid, _ -> navController.navigate("thread/$tid/$fid") },
+                    // A0-6：列表行里点头像或作者名 → 这位作者的资料页
+                    onOpenAuthor = { uid -> if (uid > 0) navController.navigate("user/$uid") },
                     onBack = { navController.popBackStack() },
                     onLoadMore = { bvm.loadMore(fid) },
                     currentOrder = bvm.order,
@@ -1525,6 +1529,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                 hasMore = convHasMore,
                 loadingMore = convConvLoading,
                 onLoadMore = { convLoadMoreTick++ },
+                peerUid = peerUid,
             )
             if (sendVerify) {
                 androidx.compose.material3.AlertDialog(
@@ -1706,9 +1711,23 @@ onReplyToQuote = { pid -> openReply(pid) },
             val followDisplay: Boolean? = followOverride ?: (userState as? UiState.Data<*>)?.let {
                 (it.value as? ProfileRepository.UserProfile)?.relationStatus?.let { rs -> rs == 1 }
             }
+            // A0-7：帖 / 粉丝 / 关注 计数（userHome v5，登录态才有；单独取，不挡资料本体）
+            var userCounts by remember(uid) {
+                mutableStateOf<ProfileRepository.UserCounts?>(null)
+            }
+            LaunchedEffect(uid, userToken, userRetry) {
+                userCounts = ProfileRepository.fetchUserCounts(userToken, uid)
+            }
             io.github.deserthouse.sdgun.feature.profile.UserProfilePage(
                 uid = uid,
                 state = userState,
+                counts = userCounts,
+                // A0-6：游客 → 论坛网页的公开个人空间（内置网页容器）
+                onOpenWebProfile = {
+                    navController.navigate(
+                        "h5/${Uri.encode("用户主页")}?url=" +
+                            Uri.encode("https://bbs.sdgun.com.cn/space-uid-$uid.html?mobile=2"))
+                },
                 onBack = { navController.popBackStack() },
                 onRetry = { userRetry++ },
                 // WP3/A1104-S01：AuthRequired 相位的去登录动作

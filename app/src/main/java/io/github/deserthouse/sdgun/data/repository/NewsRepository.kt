@@ -27,6 +27,10 @@ data class NewsItem(
     val link: String,
     /** WP1-A：目标（parseItem 内由 link 经 TargetParser 派生一次；null=不可点） */
     val target: FeedTarget? = null,
+    /** A0-6：作者（卡片上显示头像与名字、可点进资料页）。四个板块频道的条目只带 user_id，没有名字和头像 */
+    val authorId: Long? = null,
+    val authorName: String? = null,
+    val authorAvatar: String? = null,
 )
 
 /**
@@ -104,29 +108,38 @@ object NewsRepository {
         return merged.values.toList() to added
     }
 
-    /** 纯函数：解析资讯列表；fail-closed 空列表 */
+    /** 纯函数：解析资讯列表；fail-closed 空列表。[catName] 是频道名（响应顶层的 cat_name），条目自己没带板块名时用它 */
     fun parseNewsList(json: String): List<NewsItem> {
         if (json.isBlank()) return emptyList()
         return runCatching {
             val obj = JSONObject(json)
             if (!obj.optBoolean("success", false)) return emptyList()
             val arr = obj.optJSONArray("list") ?: return emptyList()
+            val catName = obj.optString("cat_name").trim()
             val out = ArrayList<NewsItem>()
             for (i in 0 until arr.length()) {
-                parseItem(arr.optJSONObject(i) ?: continue)?.let { out.add(it) }
+                parseItem(arr.optJSONObject(i) ?: continue, catName)?.let { out.add(it) }
             }
             out
         }.getOrDefault(emptyList())
     }
 
-    /** link 缺失（无可读详情页）的条目丢弃——壳只做只读浏览，无详情不进列表 */
-    internal fun parseItem(o: JSONObject): NewsItem? {
+    /**
+     * link 缺失（无可读详情页）的条目丢弃——壳只做只读浏览，无详情不进列表。
+     *
+     * A0-3（2026-11-30 用户真机打回）：聚焦里「晒照 / 市场 / 装备 / 求助」四个频道的条目 link 是**相对路径**
+     * （`/mag/circle/v1/forum/threadViewPage?tid=…`），此前要求 http 开头 → 整页丢弃 → 频道显示「暂无内容」，
+     * 而接口每个频道都有二十来条。现在：相对路径按接口主机补全；type=2（论坛帖）直接拿 type_value 当帖子编号进原生帖页。
+     */
+    internal fun parseItem(o: JSONObject, catName: String = ""): NewsItem? {
         val id = o.optLong("id", 0L)
-        val link = o.optString("link")
+        val rawLink = o.optString("link").trim()
+        val link = if (rawLink.startsWith("/")) "$RELATIVE_BASE$rawLink" else rawLink
         if (id <= 0 || !link.startsWith("http")) return null
         // WP1-A：目标派生（一次）——Thread 原生；Web 且站方域（bbs/app/mag1）=Article
         // 受控容器；其余=External 系统交接。InfoId(id) 不冒充 tid。
-        val target = when (val t = io.github.deserthouse.sdgun.core.navigation.TargetParser.parse(link)) {
+        val threadTid = o.optString("type_value").toLongOrNull()?.takeIf { it > 0 && o.optInt("type", 0) == 2 }
+        val target = if (threadTid != null) FeedTarget.Thread(threadTid) else when (val t = io.github.deserthouse.sdgun.core.navigation.TargetParser.parse(link)) {
             is io.github.deserthouse.sdgun.core.navigation.Target.Thread ->
                 FeedTarget.Thread(t.tid, t.pid)
             is io.github.deserthouse.sdgun.core.navigation.Target.Web ->
@@ -134,19 +147,32 @@ object NewsRepository {
                 else FeedTarget.External(link)
             else -> FeedTarget.External(link)
         }
+        // 「最新」频道的条目带 user{head} 与顶层的 user_name / user_id；四个板块频道的条目只有 user_id
+        val user = o.optJSONObject("user")
+        val name = listOfNotNull(user?.optString("name"), user?.optString("user_name"), o.optString("user_name"))
+            .firstOrNull { it.isNotBlank() && it != "null" }?.trim()
+        val uid = (user?.optLong("id") ?: 0L).takeIf { it > 0 }
+            ?: o.optLong("user_id", 0L).takeIf { it > 0 }
         return NewsItem(
             id = id,
             title = o.optString("title").trim(),
             // A24-07 摘要清洗：剥"本帖最后由…编辑"痕迹（装机走查实测上屏）
             summary = cleanSummary(o.optString("des")),
             coverUrl = firstCover(o),
-            source = o.optString("forum_name").trim(),
+            source = o.optString("forum_name").trim().ifBlank { catName },
             timeText = o.optString("publish_time_str").takeIf { it.isNotBlank() },
             comments = if (o.has("comment_count")) o.optInt("comment_count") else null,
             link = link,
             target = target,
+            authorId = uid,
+            authorName = name,
+            authorAvatar = listOfNotNull(user?.optString("head"), o.optString("user_head"))
+                .firstOrNull { it.isNotBlank() && it != "null" },
         )
     }
+
+    /** 相对路径的 link 按接口所在主机补全（infoListByCatId 在 mag1） */
+    private const val RELATIVE_BASE = "https://mag1.sdgun.net"
 
     /**
      * 摘要清洗（A24-07）：剥编辑痕迹前缀"本帖最后由 X 于 …[编辑]"与 @提及行首痕迹。
@@ -186,7 +212,8 @@ object NewsRepository {
             val p = arr.optJSONObject(i) ?: continue
             // C1：实际字段是 url/tburl（实测 API 无 pic 字段——此前恒空，封面从未显示）
             val u = p.optString("url").ifBlank { p.optString("tburl") }
-            if (u.startsWith("http")) return u
+            // A0-4：统一走地址规范化（一部分封面是站点域名下的明文图片代理地址，此前被应用自己拦掉 → 留白框）
+            io.github.deserthouse.sdgun.core.image.normalizeImageUrl(u)?.let { return it }
         }
         return null
     }

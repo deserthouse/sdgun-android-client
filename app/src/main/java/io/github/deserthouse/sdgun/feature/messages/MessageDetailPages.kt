@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
@@ -96,6 +98,8 @@ fun ConversationDetailPage(
     hasMore: Boolean = false,
     loadingMore: Boolean = false,
     onLoadMore: () -> Unit = {},
+    /** A0-1：对方的用户编号——对方说的话旁边显示他的头像 */
+    peerUid: Long = 0,
 ) {
     Scaffold(
         topBar = {
@@ -215,8 +219,15 @@ fun ConversationDetailPage(
                 items(data.bubbles) { b ->
                     Row(
                         Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = if (b.me) Arrangement.End else Arrangement.Start,
                     ) {
+                        if (!b.me && peerUid > 0) {
+                            io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                url = null, name = groupName, sizeDp = 32.dp, uid = peerUid,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Surface(
                             color = if (b.me) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceVariant,

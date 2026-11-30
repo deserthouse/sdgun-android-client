@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -70,6 +71,8 @@ fun FocusPage(
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
+    /** A0-6：点卡片上的作者头像或名字，进这位作者的资料页 */
+    onOpenAuthor: (Long) -> Unit = {},
     /** A-5（AD06）：各频道的滚动位置，由调用方在导航图之外持有（进帖子再返回时原样接上）；不给则页面自持 */
     listStates: Map<FocusChannel, LazyListState>? = null,
     modifier: Modifier = Modifier,
@@ -81,6 +84,7 @@ fun FocusPage(
             state = state, currentChannel = currentChannel, channels = channels,
             onChannelSelect = onChannelSelect, onOpenTarget = onOpenTarget, onRetry = onRetry,
             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
+            onOpenAuthor = onOpenAuthor,
             listState = listStates?.get(currentChannel),
             modifier = modifier,
         )
@@ -98,6 +102,7 @@ private fun FocusFeed(
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
+    onOpenAuthor: (Long) -> Unit = {},
     listState: LazyListState? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -158,7 +163,7 @@ private fun FocusFeed(
                     items = @Suppress("UNCHECKED_CAST") (s as UiState.Data<List<NewsItem>>).value,
                     stale = null, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                     hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                    listState = listState,
+                    onOpenAuthor = onOpenAuthor, listState = listState,
                 )
             }
 
@@ -166,14 +171,14 @@ private fun FocusFeed(
                 items = @Suppress("UNCHECKED_CAST") (s as UiState.Refreshing<List<NewsItem>>).stale,
                 stale = null, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                 hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                listState = listState,
+                onOpenAuthor = onOpenAuthor, listState = listState,
             )
 
             is UiState.Stale<*> -> FeedList(
                 items = @Suppress("UNCHECKED_CAST") (s as UiState.Stale<List<NewsItem>>).stale,
                 stale = s.error, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                 hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                listState = listState,
+                onOpenAuthor = onOpenAuthor, listState = listState,
             )
         }
         }
@@ -189,6 +194,7 @@ private fun FeedList(
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
+    onOpenAuthor: (Long) -> Unit = {},
     listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
     // B1-4：尾部预取（倒数 3 项进视口即自动加载）——「加载更多」钮降级为状态指示
@@ -216,7 +222,7 @@ private fun FeedList(
             }
         }
         items(items, key = { it.id }) { item ->
-            FeedCard(item, enabled = item.target != null) {
+            FeedCard(item, enabled = item.target != null, onOpenAuthor = onOpenAuthor) {
                 item.target?.let(onOpenTarget)
             }
         }
@@ -235,14 +241,19 @@ private fun FeedList(
 }
 
 @Composable
-private fun FeedCard(item: NewsItem, enabled: Boolean = true, onClick: () -> Unit) {
+private fun FeedCard(
+    item: NewsItem,
+    enabled: Boolean = true,
+    onOpenAuthor: (Long) -> Unit = {},
+    onClick: () -> Unit,
+) {
     Card(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
     ) {
         Column(Modifier.padding(12.dp)) {
-            // R3：封面渲染（有界解码，失败静默无占位——摘要为主视觉）
+            // R3：封面渲染（走统一的小图加载器：地址规范化 + 缓存，A0-4；取不到时留底色框）
             item.coverUrl?.let { url ->
                 FocusCover(url = url)
                 Spacer(Modifier.height(6.dp))
@@ -256,69 +267,55 @@ private fun FeedCard(item: NewsItem, enabled: Boolean = true, onClick: () -> Uni
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(6.dp))
-            Text(
-                listOfNotNull(
-                    item.source.takeIf { it.isNotBlank() },
-                    item.timeText,
-                    item.comments?.let { "$it 评论" },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // A0-6：作者行——头像与名字可点进资料页（四个板块频道的条目只有作者编号、没有作者名，写成「来自 某频道」）
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val uid = item.authorId ?: 0L
+                val who = item.authorName ?: "来自 ${item.source}"
+                io.github.deserthouse.sdgun.core.image.UserAvatar(
+                    url = item.authorAvatar, name = who, sizeDp = 22.dp, uid = uid,
+                    modifier = Modifier.clickable(enabled = uid > 0) { onOpenAuthor(uid) },
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    who,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(enabled = uid > 0) { onOpenAuthor(uid) },
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    listOfNotNull(
+                        item.source.takeIf { item.authorName != null && it.isNotBlank() },
+                        item.timeText,
+                        item.comments?.let { "$it 评论" },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
-/** R3：聚焦封面（有界解码，宽/高比修正沿用 A24-05 语义；失败=不渲染）。 */
+/** R3：聚焦封面——封面上限 16:9 裁切（N5/V01），加载期固定占位盒防行高跳变；地址规范化与缓存在 core.image。 */
 @Composable
 private fun FocusCover(url: String) {
-    var bitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    LaunchedEffect(url) {
-        bitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 12000
-                try {
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val opts = android.graphics.BitmapFactory.Options().apply {
-                        inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, 1600)
-                    }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (e: Exception) {
-                null
-            }
-        }
-    }
-    if (bitmap == null) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .aspectRatio(16f / 9f)
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        )
-        return
-    }
-    val bmp = bitmap ?: return
-    // N5/V01（A31）：封面上限 16:9 裁切（ContentScale.Crop）——防竖图占满整屏；
-    // 加载期固定占位盒防行高跳变（R3 时代「封面渲染」的布局债一并清）
-    androidx.compose.foundation.Image(
-        bitmap = bmp.asImageBitmap(),
-        contentDescription = null,
-        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+    val shape = MaterialTheme.shapes.medium
+    io.github.deserthouse.sdgun.core.image.RemoteImage(
+        url = url,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .aspectRatio(16f / 9f)
-            .clip(MaterialTheme.shapes.medium),
-    )
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape),
+        shape = shape,
+        contentDescription = "封面",
+        maxEdge = 1080,
+    ) {}
 }
 
 @Composable

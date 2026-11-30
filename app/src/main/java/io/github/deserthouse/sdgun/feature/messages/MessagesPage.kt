@@ -79,6 +79,12 @@ fun MessagesPage(
                 } else {
                     items(groups, key = { it.id }) { g ->
                         ListItem(
+                            // A0-1：会话列表有对方的头像（此前只有名字）
+                            leadingContent = {
+                                io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                    url = g.head, name = g.name, sizeDp = 40.dp, uid = g.uid,
+                                )
+                            },
                             headlineContent = {
                                 // B1-6：未读感=加粗+尾部数字徽章（真实未读位=凭据门挂账）
                                 Row(verticalAlignment = Alignment.CenterVertically) {

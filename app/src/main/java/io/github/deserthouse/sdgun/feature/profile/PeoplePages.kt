@@ -238,18 +238,10 @@ fun PeopleListBody(
             val clickable = onOpenUser != null && p.userId > 0
             ListItem(
                 leadingContent = {
-                    // 头像占位：名字首字符圆形底（真实 head 字段接入后换网络图）
-                    Column(
-                        Modifier.size(40.dp).clip(CircleShape),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            p.name.take(1),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
+                    // A0-1：真头像（接口的 head 字段），没有才退回首字母圆标
+                    io.github.deserthouse.sdgun.core.image.UserAvatar(
+                        url = p.head, name = p.name, sizeDp = 40.dp, uid = p.userId,
+                    )
                 },
                 headlineContent = { Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = { p.extra?.let { Text(it) } },
@@ -339,6 +331,10 @@ fun UserProfilePage(
     onFollowToggle: (() -> Unit)? = null,
     /** 调试版合成模式（U3-b 同款）：给了就不联网，直接列出这几篇（装机走查「资料页 → 他另一帖 → 返回原楼层」用） */
     syntheticThreads: List<ProfileRepository.UserThreadRow>? = null,
+    /** A0-7：帖 / 粉丝 / 关注 计数（登录态从 userHome 取；没有就不显示这一行） */
+    counts: ProfileRepository.UserCounts? = null,
+    /** A0-6：游客的出路——用内置网页容器看论坛的公开个人空间（游客读得到） */
+    onOpenWebProfile: (() -> Unit)? = null,
 ) {
     Scaffold(
         topBar = {
@@ -368,10 +364,14 @@ fun UserProfilePage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("登录后可查看用户资料", style = MaterialTheme.typography.bodyLarge)
-                    onLogin?.let { login ->
-                        Button(onClick = login, modifier = Modifier.padding(top = 12.dp)) {
-                            Text("去登录")
+                    // A0-6：游客读不到接口里的资料（服务端拒绝），但论坛网页的公开个人空间游客看得到——给这条路
+                    Text("登录后可查看完整资料", style = MaterialTheme.typography.bodyLarge)
+                    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        onLogin?.let { login ->
+                            Button(onClick = login) { Text("去登录") }
+                        }
+                        onOpenWebProfile?.let { open ->
+                            Button(onClick = open) { Text("用网页版查看") }
                         }
                     }
                 }
@@ -392,16 +392,24 @@ fun UserProfilePage(
                     Column(Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(
-                                Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Text(u.name.take(1), style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer)
-                            }
+                            // A0-7：用户页头像用真图（此前只有首字母圆标）
+                            io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                url = u.head, name = u.name, sizeDp = 56.dp, uid = u.userId,
+                            )
                             Spacer(Modifier.width(12.dp))
                             Text(u.name, style = MaterialTheme.typography.headlineSmall)
+                        }
+                        // A0-7：计数行
+                        counts?.let { c ->
+                            Text(
+                                listOfNotNull(
+                                    c.threads?.let { "帖 $it" },
+                                    c.fans?.let { "粉丝 $it" },
+                                    c.following?.let { "关注 $it" },
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         // Q2：关注 toggle（S03 同款相位纪律：Pending 禁点；Failed 显错不翻状态；
                         // Unknown→Verify 由调用方核对对话框把关后重发）

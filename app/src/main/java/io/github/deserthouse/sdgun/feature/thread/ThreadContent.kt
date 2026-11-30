@@ -18,6 +18,13 @@ sealed interface ContentBlock {
 
     /** AF29-04：正文内链接——保留 URL 语义（净化不再丢任务） */
     data class Link(override val key: String, val url: String, val text: String) : ContentBlock
+
+    /**
+     * A0-5（2026-11-30 用户真机打回）：正文里的表情图（`/smiley`、`/emotion/` 的小图）。
+     * 此前被当成「非图片」直接丢掉——同一个帖子浏览器里四个表情、安卓一个都没有。现在是独立块，
+     * 渲染时和前后文字合成一段、行内显示（见 [groupInlineBlocks] 与 ThreadCards 的 RichParagraph）。
+     */
+    data class Emotion(override val key: String, val url: String) : ContentBlock
 }
 
 private val IMG_TAG = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
@@ -33,23 +40,13 @@ private val MEDIA_EXT = Regex("\\.(zip|rar|7z|pdf|mp3|mp4|apk|docx?|xlsx?)(([?#]
 /** 图源属性优先序：懒加载真图 data-original > Discuz file > 普通 src（2026-10-22 实测定案） */
 private val IMG_ATTRS = listOf("data-original", "file", "src")
 
-/** 已验证支持 HTTPS 的图床主机后缀：站点自己的域名（2026-11-25 验收实测：老帖里 http://bbs.sdgun.com.cn/… 的三张图换成 https，字节完全相同） */
-private val HTTPS_VERIFIED_HOSTS = listOf("sdgun.com.cn")
-
-private val HTTP_PREFIX = Regex("^http://([^/?#]+)(.*)$", RegexOption.IGNORE_CASE)
-
 /**
  * A-4（AD04）：图片地址的安全形态。明文地址在**已验证支持 HTTPS** 的主机上统一升级协议——端口、路径和参数都保留；
  * 别的主机的明文地址原样返回（继续被系统的明文限制拦住，不替没验证过的主机做主）。非 http:// 开头的原样返回。
+ * 规则本体在 `core.image`（2026-11-30 起头像、板块图标、封面也走它），这里留个入口给既有的调用与 JVM 回归。
  * 纯函数，JVM 可测。
  */
-fun resolveImageUrl(raw: String): String {
-    val m = HTTP_PREFIX.find(raw) ?: return raw
-    val authority = m.groupValues[1]
-    val host = authority.substringBefore(':').lowercase()
-    val verified = HTTPS_VERIFIED_HOSTS.any { host == it || host.endsWith(".$it") }
-    return if (verified) "https://$authority${m.groupValues[2]}" else raw
-}
+fun resolveImageUrl(raw: String): String = io.github.deserthouse.sdgun.core.image.resolveSecureImageUrl(raw)
 
 private val IMAGE_PROCESS_QUERY = Regex("^(imageView2?|imageMogr2?)(/.*)?$", RegexOption.IGNORE_CASE)
 
@@ -77,7 +74,7 @@ private data class Mark(val start: Int, val end: Int, val kind: String, val payl
 
 /**
  * content HTML → 块流（A70-04 + AF29-04）：
- * - `<img>` → Image（data-original > file > src；表情图跳过）
+ * - `<img>` → Image（data-original > file > src）；表情图（/smiley、/emotion/）→ Emotion
  * - `<video>`（src/data-src）→ Video（真实可点击外开，原生播放=另立任务）
  * - `<a href>`：媒体扩展名/非论坛内链 → Attachment（文件名取链接文本）；论坛内链 → Link（URL 语义保留）
  * - 其余文本按 <br>/<p> 断段、剥标签、实体解码，空白段丢弃
@@ -163,9 +160,13 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
                     src.contains("/smiley", ignoreCase = true) ||
                         src.contains("/emotion/", ignoreCase = true)
                     )
-                if (src != null && src.startsWith("http") && !isEmotion) {
-                    // A-4（AD04）：老帖的明文图片地址，在已验证支持 HTTPS 的主机上升级协议（否则被系统的明文限制拦截，显示加载失败）
-                    out += ContentBlock.Image("${pid}_i${n++}", resolveImageUrl(src))
+                when {
+                    src == null -> {}
+                    isEmotion -> out += ContentBlock.Emotion("${pid}_e${n++}", emotionUrl(src))
+                    src.startsWith("http") ->
+                        // A-4（AD04）：老帖的明文图片地址，在已验证支持 HTTPS 的主机上升级协议（否则被系统的明文限制拦截，显示加载失败）
+                        out += ContentBlock.Image("${pid}_i${n++}", resolveImageUrl(src))
+                    else -> {}
                 }
             }
             "video" -> out += ContentBlock.Video("${pid}_v${n++}", mk.payload ?: continue)
@@ -174,6 +175,44 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
         }
     }
     pushText(html.substring(last))
+    return out
+}
+
+/**
+ * 表情图地址：绝对地址按安全形态规范化；相对路径（`/static/image/smiley/…`、`data/attachment/…`）挂在论坛站点域名下。
+ * 纯函数，JVM 可测。
+ */
+fun emotionUrl(src: String): String {
+    val t = src.trim()
+    val full = when {
+        t.startsWith("//") -> "https:$t"
+        t.startsWith("/") -> "https://bbs.sdgun.com.cn$t"
+        !t.startsWith("http", ignoreCase = true) -> "https://bbs.sdgun.com.cn/$t"
+        else -> t
+    }
+    return resolveImageUrl(full)
+}
+
+/**
+ * 把块流按渲染单位分组：连续的 文字 / 表情 合成一组（一个段落里行内排），其余块各自一组。
+ * 纯函数，JVM 可测。
+ */
+fun groupInlineBlocks(blocks: List<ContentBlock>): List<List<ContentBlock>> {
+    val out = mutableListOf<List<ContentBlock>>()
+    var run = mutableListOf<ContentBlock>()
+    fun flush() {
+        if (run.isNotEmpty()) {
+            out += run
+            run = mutableListOf()
+        }
+    }
+    for (b in blocks) {
+        if (b is ContentBlock.Text || b is ContentBlock.Emotion) run += b else {
+            flush()
+            out += listOf(b)
+        }
+    }
+    flush()
     return out
 }
 
