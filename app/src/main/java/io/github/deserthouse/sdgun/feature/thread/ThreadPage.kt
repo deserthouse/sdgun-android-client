@@ -2,6 +2,7 @@ package io.github.deserthouse.sdgun.feature.thread
 
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -100,13 +101,32 @@ fun ThreadPage(
     collectState: WriteUi,
     onCollect: () -> Unit,
     onReply: () -> Unit,
+    /** A-2（AD02）：点楼主或楼层作者的头像、名字，进这位作者的资料页 */
+    onOpenUser: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    // 图片查看器自持（A70-04）：任何内容图点击即开，关闭/Back 都回原位
+    // 图片查看器自持（A70-04）：任何内容图点击即开，关闭/Back 都回原位。
+    // A-4（AD05）：查看器看的是原图——去掉地址里的压缩参数；正文里的小图照旧用压缩版（省流量）
     var viewer by remember { mutableStateOf<GalleryData?>(null) }
-    val openViewer: (List<String>, Int) -> Unit = { urls, i -> viewer = GalleryData(urls, i) }
+    val openViewer: (List<String>, Int) -> Unit = { urls, i ->
+        viewer = GalleryData(urls.map(::originalImageUrl), i)
+    }
     viewer?.let { g ->
         GalleryScreen(data = g, onClose = { viewer = null })
+    }
+    // 楼层列表的滚动状态提到页面顶层：顶栏要看「主楼卡滚出去了没有」（A-8），和内容共用同一个状态。
+    // A-2（AD02）：从作者资料页返回时帖子页会被重新组合——滚动状态随返回栈保存（Navigation 的 SavedState），
+    // 回来还在离开时那几楼（此前回到顶部；2026-11-30 装机实测）
+    val floorsListState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+    ) { androidx.compose.foundation.lazy.LazyListState() }
+    // A-2（AD02）续：带恢复位置的那次首布局，要等楼层也到了再摆列表。
+    // 页面是分两步到的（主楼先到、楼层后到）：主楼到了那一帧列表里只有主楼和一行「楼层加载中」，恢复出来的位置下面
+    // 内容不够填满屏幕，列表会自动往回退到顶上；等楼层到了，位置已经被冲掉了（2026-11-30 装机跟踪：
+    // 恢复 (2, 536) → 首布局后 (0, 134)）。全新打开（位置在顶上）时照旧先出主楼，不受影响
+    var waitForFloors by remember { mutableStateOf(floorsListState.firstVisibleItemIndex > 0) }
+    androidx.compose.runtime.LaunchedEffect(floorsState) {
+        if (floorsState !is UiState.InitialLoading) waitForFloors = false
     }
 
     // A24-02：结果未知核对对话框——显式确认后才允许重发
@@ -159,7 +179,13 @@ fun ThreadPage(
                 },
                 title = {
                     val t = (opState as? UiState.Data<ThreadRepository.ThreadOP>)?.value?.title
-                    Text(t ?: "帖子", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // A-8（AD09）：主楼卡上已经有标题；它滚出屏幕之后顶栏才接手显示，同一个标题不会同时出现两次
+                    val opHeaderGone = floorsListState.firstVisibleItemIndex > 0
+                    Text(
+                        if (opHeaderGone && !t.isNullOrBlank()) t else "帖子",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -191,13 +217,20 @@ fun ThreadPage(
                     parseContentBlocks(op.pid, op.contentHtml)
                 }
                 val opGroup = remember(opBlocks) { imageUrls(opBlocks) }
+                if (waitForFloors) {
+                    // 带恢复位置的首布局：等楼层到了再摆列表（原因见上）
+                    Column(
+                        Modifier.fillMaxSize().padding(padding),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) { CircularProgressIndicator() }
+                } else {
                 // U4 补真实现（A-R3）：宽屏内容宽度约束（U2 声明兑现）——720dp 居中防单列拉伸
                 Row(
                     Modifier.fillMaxSize().padding(padding),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                val floorsListState = androidx.compose.foundation.lazy.rememberLazyListState()
-                // Q1 跳楼对话框 + 定位命中滚动（引用点击/深链 pid/楼层号输入共用一条通路）
+                // Q1 跳楼对话框 + 定位命中滚动（引用点击/深链 pid/楼层号输入共用一条通路；滚动状态在页面顶层）
                 var showJumpDialog by androidx.compose.runtime.remember {
                     androidx.compose.runtime.mutableStateOf(false)
                 }
@@ -270,6 +303,7 @@ fun ThreadPage(
                                 onShare(op.title + link)
                             },
                             onReport = { onReport(op.pid.toString()) },
+                            onOpenUser = onOpenUser,
                         )
                     }
                     items(opBlocks, key = { it.key }) { block ->
@@ -283,9 +317,11 @@ fun ThreadPage(
                             jumpStatus = jumpState,
                         )
                     }
-                    floorsItems(floorsState, applaudStates, applaudedIds, onApplaud, onRetryFloors, onLoadMore, openViewer, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, footer)
+                    floorsItems(floorsState, applaudStates, applaudedIds, onApplaud, onRetryFloors, onLoadMore, openViewer, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, footer, onOpenUser)
                 }
                 }
+                }
+
             }
 
             else -> {}
@@ -384,6 +420,7 @@ private fun LazyListScope.floorsItems(
     onLocateQuote: (Long) -> Unit = {},
     onReplyToQuote: (Long) -> Unit = {},
     footer: ThreadViewModel.Footer = ThreadViewModel.Footer.Loading,
+    onOpenUser: (Long) -> Unit = {},
 ) {
     when (val fs = floorsState) {
         is UiState.InitialLoading -> item(key = "floors_loading") {
@@ -416,11 +453,11 @@ private fun LazyListScope.floorsItems(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            floorEntries(fs.stale, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote)
+            floorEntries(fs.stale, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, onOpenUser)
         }
 
         is UiState.Data<ThreadRepository.FloorsPage> -> {
-            floorEntries(fs.value, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote)
+            floorEntries(fs.value, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, onOpenUser)
             // WP5/S06：单一尾行（Footer 状态机唯一消费点——旧双注册 key="more" 崩溃路径根除）
             item(key = "more") {
                 FooterTailRow(footer = footer, onRetry = onRetryFloors, onLoadMore = onLoadMore)
@@ -441,9 +478,10 @@ private fun LazyListScope.floorEntries(
     onDownloadAttachment: (String, String) -> Unit = { _, _ -> },
     onLocateQuote: (Long) -> Unit = {},
     onReplyToQuote: (Long) -> Unit = {},
+    onOpenUser: (Long) -> Unit = {},
 ) {
     items(fp.floors, key = { "f_${it.pid}" }) { floor ->
-        FloorCard(floor, applaudStates[floor.pid] ?: WriteUi(), floor.pid in applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote)
+        FloorCard(floor, applaudStates[floor.pid] ?: WriteUi(), floor.pid in applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, onOpenUser)
     }
 }
 
@@ -459,18 +497,28 @@ private fun OpHeader(
     onCollect: () -> Unit,
     onShare: () -> Unit = {},
     onReport: () -> Unit = {},
+    onOpenUser: (Long) -> Unit = {},
 ) {
     Column(Modifier.padding(16.dp)) {
         Text(op.title, style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AvatarPlaceholder(op.authorName, 36.dp)
+            // A-2（AD02）：楼主的头像和名字都能点，进资料页；没有作者编号的（匿名）不可点
+            val uid = op.authorId ?: 0L
+            AvatarPlaceholder(
+                op.authorName, 36.dp,
+                modifier = Modifier.clickable(enabled = uid > 0) { onOpenUser(uid) },
+            )
             Spacer(Modifier.width(8.dp))
+            // A-8（AD09）：文字列占满图标以外的全部宽度（此前右半边留给了一个空的占位，大字号下元数据被挤成好几行）
             Column(Modifier.weight(1f)) {
                 Text(
                     op.authorName ?: "匿名",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(enabled = uid > 0) { onOpenUser(uid) },
                 )
                 Text(
                     listOfNotNull(
@@ -487,7 +535,6 @@ private fun OpHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.weight(1f))
             // N5/V02：分享/举报小图标钮并入作者行（不再独占一行）
             IconButton(onClick = onShare, modifier = Modifier.size(32.dp)) {
                 Icon(

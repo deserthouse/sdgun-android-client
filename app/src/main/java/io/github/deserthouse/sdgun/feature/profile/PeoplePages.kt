@@ -106,12 +106,25 @@ fun collectLoader(
 ): suspend () -> UiState<CollectPageData> = {
     when {
         fakeMode == "data" -> UiState.Data(CollectPageData(syntheticCollects()))
-        fakeMode == "empty" -> UiState.Empty("暂无收藏")
+        fakeMode == "empty" -> UiState.Empty(COLLECT_EMPTY_TEXT)
         fakeMode == "error" -> UiState.RetryableError("（合成）加载失败，可重试")
         token.isNullOrBlank() -> UiState.AuthRequired
         else -> UiState.RetryableError("收藏列表读取待接口接入（真实数据暂不可读）")
     }
 }
+
+/** A-3（AD03）：收藏空态的文案——真实读链与合成模式共用一句 */
+const val COLLECT_EMPTY_TEXT = "暂无收藏"
+
+/**
+ * A-3（AD03）：收藏第一页取回来之后的状态。第一页就是空的 → 空态卡「暂无收藏」；
+ * 此前不管有没有行都当成「有数据」，页面上只剩一个标题。纯函数，JVM 可测。
+ */
+fun collectFirstPageState(rows: List<CollectItem>): UiState<CollectPageData> =
+    if (rows.isEmpty()) UiState.Empty(COLLECT_EMPTY_TEXT) else UiState.Data(CollectPageData(rows))
+
+/** A-3（AD03）：本人粉丝 / 关注列表的路由——必须带上当前登录身份的用户编号（不带的话列表页拿到 0 去请求，直接报错）。纯函数，JVM 可测。 */
+fun selfPeopleRoute(kind: PeopleKind, uid: Long): String = "profile/people/${kind.name}?uid=$uid"
 
 /** 合成夹具：与真实 PersonItem 同形（tid/userId 为假值，仅 debug 合成模式可见） */
 private fun syntheticPeople(kind: PeopleKind): List<ProfileRepository.PersonItem> {
@@ -324,6 +337,8 @@ fun UserProfilePage(
     followState: io.github.deserthouse.sdgun.core.model.WriteUi =
         io.github.deserthouse.sdgun.core.model.WriteUi(),
     onFollowToggle: (() -> Unit)? = null,
+    /** 调试版合成模式（U3-b 同款）：给了就不联网，直接列出这几篇（装机走查「资料页 → 他另一帖 → 返回原楼层」用） */
+    syntheticThreads: List<ProfileRepository.UserThreadRow>? = null,
 ) {
     Scaffold(
         topBar = {
@@ -426,16 +441,20 @@ fun UserProfilePage(
                         }
                         var threadsLoading by remember(u.userId) { mutableStateOf(true) }
                         var threadsRetry by remember(u.userId) { mutableStateOf(0) }
-                        androidx.compose.runtime.LaunchedEffect(u.userId, threadsRetry) {
+                        androidx.compose.runtime.LaunchedEffect(u.userId, threadsRetry, syntheticThreads) {
                             threadsLoading = true
                             val t = io.github.deserthouse.sdgun.core.session.SessionManager.store
                             val tok = apiToken
-                            val r = ProfileRepository.fetchUserThreads(tok, u.userId, 1)
-                            threadsLoading = false
-                            threadRows = when (r) {
-                                is ProfileRepository.PrivateResult.Ok -> r.value
-                                else -> null
+                            threadRows = if (syntheticThreads != null) {
+                                syntheticThreads
+                            } else {
+                                val r = ProfileRepository.fetchUserThreads(tok, u.userId, 1)
+                                when (r) {
+                                    is ProfileRepository.PrivateResult.Ok -> r.value
+                                    else -> null
+                                }
                             }
+                            threadsLoading = false
                         }
                         // A3/A1104-F13：粉丝/关注入口行
                         if (onOpenPeople != null) {

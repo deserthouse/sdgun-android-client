@@ -1,5 +1,10 @@
 package io.github.deserthouse.sdgun.feature.community
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.asImageBitmap
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +45,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -71,6 +81,22 @@ fun BoardPage(
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    // 列表的滚动状态放在页面这一层：数据态 / 刷新态 / 旧数据态是三个分支，放在列表组件自己里面的话
+    // 一换分支就丢，位置回到顶上
+    val listState = rememberLazyListState()
+    // A-8（账本 AD09）：发帖按钮一直压在右下角那一行上（缩略图和大半行元数据），大字号下更明显。
+    // 改成往下翻时收起、往回翻时回来（M3 对加长浮动按钮的做法）；列表底部的 120 dp 留白照旧，
+    // 最后一行总能滚到按钮之外
+    val fabGuard = remember { FabScrollGuard() }
+    var fabHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
+        }.collect { (index, offset, scrolling) ->
+            fabGuard.onScroll(index, offset, scrolling)
+            fabHidden = fabGuard.hidden
+        }
+    }
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -97,11 +123,17 @@ fun BoardPage(
         containerColor = MaterialTheme.colorScheme.surface,
         floatingActionButton = {
             if (onPostThread != null) {
-                androidx.compose.material3.ExtendedFloatingActionButton(
-                    onClick = onPostThread,
-                    icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                    text = { Text("发帖") },
-                )
+                AnimatedVisibility(
+                    visible = !fabHidden,
+                    enter = scaleIn() + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                ) {
+                    androidx.compose.material3.ExtendedFloatingActionButton(
+                        onClick = onPostThread,
+                        icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        text = { Text("发帖") },
+                    )
+                }
             }
         },
     ) { padding ->
@@ -147,7 +179,7 @@ fun BoardPage(
                 is UiState.Stale<*> -> {
                     val pr = state.stale as? BoardListRepository.PageResult
                     if (pr != null) {
-                        BoardRowsList(pr, onOpenThread, onLoadMore, staleError = state.error)
+                        BoardRowsList(pr, onOpenThread, onLoadMore, listState, staleError = state.error)
                     }
                 }
 
@@ -160,7 +192,7 @@ fun BoardPage(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },
                         ) {
-                            BoardRowsList(pr, onOpenThread, onLoadMore, isLoadingMore = isLoadingMore)
+                            BoardRowsList(pr, onOpenThread, onLoadMore, listState, isLoadingMore = isLoadingMore)
                         }
                     }
                 }
@@ -222,10 +254,10 @@ private fun BoardRowsList(
     pr: BoardListRepository.PageResult,
     onOpenThread: (Long, String) -> Unit,
     onLoadMore: (() -> Unit)?,
+    listState: LazyListState,
     staleError: String? = null,
     isLoadingMore: Boolean = false,
 ) {
-    val listState = rememberLazyListState()
     io.github.deserthouse.sdgun.core.designsystem.InfiniteScrollHandler(
         listState = listState,
         isLoadingMore = isLoadingMore,

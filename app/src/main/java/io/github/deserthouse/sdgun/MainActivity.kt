@@ -7,6 +7,8 @@ import io.github.deserthouse.sdgun.feature.feed.FocusPage
 import io.github.deserthouse.sdgun.feature.feed.FocusChannel
 import io.github.deserthouse.sdgun.feature.feed.FocusRepository
 import io.github.deserthouse.sdgun.feature.feed.FocusViewModel
+import io.github.deserthouse.sdgun.feature.profile.COLLECT_EMPTY_TEXT
+import io.github.deserthouse.sdgun.feature.profile.collectFirstPageState
 import io.github.deserthouse.sdgun.feature.community.HomeScreen
 import io.github.deserthouse.sdgun.feature.community.CommunityPage
 import io.github.deserthouse.sdgun.feature.community.BoardPage
@@ -359,12 +361,22 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val mutGateway: MutationGateway =
         if (BuildConfig.DEBUG && mutFakeMode != "off") FakeMutationGateway(mutFakeMode)
         else HttpMutationGateway()
+    // A-5（AD06）：聚焦页的数据、当前频道和各频道的滚动位置提到导航图之外持有。
+    // 进帖子再返回时 composable("focus") 会从头组合，页内 remember 的东西全部重建——此前因此回到第 1 页、
+    // 刚才点的那张卡片不见了。频道、已加载的页、翻页游标、滚动位置都跟着 Activity 活着，返回时原样接上；
+    // 下拉刷新照旧回第 1 页
+    val focusScope = rememberCoroutineScope()
+    val focusVm = remember { FocusViewModel(FocusRepository(), focusScope) }
+    var focusChannel by remember { mutableStateOf(FocusChannel.LATEST) }
+    val focusListStates = FocusChannel.entries.associateWith {
+        androidx.compose.foundation.lazy.rememberLazyListState()
+    }
     NavHost(navController = navController, startDestination = "focus") {
         // ── 一级 tab 0：聚焦（G2-A02 原生资讯流，频道条+内容卡）──
         composable("focus") {
-            val scope = rememberCoroutineScope()
-            val vm = remember { FocusViewModel(FocusRepository(), scope) }
-            var channel by remember { mutableStateOf(FocusChannel.LATEST) }
+            val vm = focusVm
+            val channel = focusChannel
+            // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
             LaunchedEffect(Unit) { vm.select(channel) }
             TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() }) {
                 val nfs by prefs.nativeFontScale.collectAsState()
@@ -373,7 +385,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     state = vm.state(channel),
                     channels = FocusChannel.entries.toList(),
                     currentChannel = channel,
-                    onChannelSelect = { ch -> channel = ch; vm.select(ch) },
+                    onChannelSelect = { ch -> focusChannel = ch; vm.select(ch) },
                     onOpenTarget = { target ->
                     when (target) {
                         is io.github.deserthouse.sdgun.data.repository.FeedTarget.Thread ->
@@ -396,6 +408,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     hasMore = vm.hasMore(channel),
                     loadingMore = vm.loadingMore(channel),
                     onLoadMore = { vm.loadMore(channel) },
+                    // A-5（AD06）：各频道的滚动位置由导航图之外持有，返回时回到原来那张卡
+                    listStates = focusListStates,
                     modifier = Modifier.fillMaxSize(),
                 )
                 }
@@ -884,6 +898,8 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onJumpToFloor = { n -> tvm.jumpTo(tid, targetFloor = n) },
                 locateRequest = tvm.pendingLocate,
                 onLocateHandled = { tvm.clearLocate() },
+                // A-2（AD02）：点楼主 / 楼层作者进资料页（Android 的资料页不用返回密文昵称的那个接口）
+                onOpenUser = { uid -> if (uid > 0) navController.navigate("user/$uid") },
             )
             // Q1：深链 pid 首次进入——楼层首页到达后触发一次定位
             LaunchedEffect(opState, floorsState) {
@@ -1087,7 +1103,9 @@ onReplyToQuote = { pid -> openReply(pid) },
                             io.github.deserthouse.sdgun.core.session.SessionManager.store.onLogout()
                         },
                         onOpenPeople = { kind ->
-                            navController.navigate("profile/people/${kind.name}")
+                            // A-3（AD03）：本人的粉丝 / 关注要带上当前登录身份的用户编号——此前没带，列表页拿到 0 去请求，直接报错
+                            navController.navigate(
+                                io.github.deserthouse.sdgun.feature.profile.selfPeopleRoute(kind, userId))
                         },
                         onOpenCollect = { navController.navigate("profile/collect") },
                         onOpenServices = { navController.navigate("services") },
@@ -1187,8 +1205,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                                 0, "（合成）新手入门：皮筋选购指南", "收藏于 2026-10-22"),
                         )))
                 } else if (profileFake == "empty") {
-                    collectState = UiState.Empty("暂无收藏")
-                } else if (profileFake == "error") {
+                    collectState = UiState.Empty(COLLECT_EMPTY_TEXT)                } else if (profileFake == "error") {
                     collectState = UiState.RetryableError("（合成）加载失败，可重试")
                 } else if (token.isBlank()) {
                     collectState = UiState.AuthRequired
@@ -1201,13 +1218,14 @@ onReplyToQuote = { pid -> openReply(pid) },
                     collectState = when (r) {
                         is ProfileRepository.PrivateResult.Ok -> {
                             val rows = r.value
+                            // A-3（AD03）：第一页就是空的 → 空态卡（此前照旧当成「有数据」，页面上只剩一个标题）
                             collectHasMore = rows.isNotEmpty()
-                            collectRows.addAll(rows.map {
+                            val items = rows.map {
                                 io.github.deserthouse.sdgun.feature.profile.CollectItem(
                                     0, it.title, it.timeText, it.link, it.key)
-                            })
-                            UiState.Data(io.github.deserthouse.sdgun.feature.profile.CollectPageData(
-                                collectRows.toList()))
+                            }
+                            collectRows.addAll(items)
+                            collectFirstPageState(collectRows.toList())
                         }
                         ProfileRepository.PrivateResult.AuthExpired -> UiState.AuthRequired
                         ProfileRepository.PrivateResult.Failed ->
@@ -1619,20 +1637,32 @@ onReplyToQuote = { pid -> openReply(pid) },
                 mutableStateOf<UiState<ProfileRepository.UserProfile>>(UiState.InitialLoading)
             }
             var userRetry by remember(uid) { mutableIntStateOf(0) }
+            val userFake by prefs.profileFake.collectAsState()
+            // A-2 装机走查用（调试版合成模式，U3-b 同款，零账号风险）：本人资料的合成夹具扩展到他人主页——
+            // 昵称带着用户编号，点楼主 / 点楼层作者到达的是不是两个不同的人，界面上看得出来
+            val userSynthetic = BuildConfig.DEBUG && userFake == "data"
             // Q2：关注/取消关注（fansAdd GET user_id / removeRelation GET user_id+remove_his，
             // jadx UserHomeFragment.attentionToNet 同构；S03 相位纪律同款）
             var followState by remember(uid) { mutableStateOf(WriteUi()) }
             var followOverride by remember(uid) { mutableStateOf<Boolean?>(null) }
             var followVerify by remember(uid) { mutableStateOf(false) }
             var followVerifyAcked by remember(uid) { mutableStateOf(false) }
-            LaunchedEffect(uid, userToken, userRetry) {
+            LaunchedEffect(uid, userToken, userRetry, userSynthetic) {
                 if (uid <= 0) { userState = UiState.RetryableError("无效用户"); return@LaunchedEffect }
                 followOverride = null; followState = WriteUi()  // 重取资料=关注态回到响应口径
                 userState = UiState.InitialLoading
                 // WP3/A1104-S01：结果必须写回 userState（旧 when 丢弃=永久加载）；
                 // 映射收敛 ProfileRepository.mapUserProfileResult（JVM 反例在案）
-                userState = ProfileRepository.mapUserProfileResult(
-                    ProfileRepository.fetchMyInfo(userToken, uid))
+                userState = if (userSynthetic) {
+                    UiState.Data(ProfileRepository.UserProfile(
+                        userId = uid, name = "合成用户$uid", head = null,
+                        groupName = "合成用户组", groupLevel = null, score = "0",
+                        sex = null, sign = "合成模式：设置→开发者→合成个人数据",
+                        hasPhone = false, isVip = 0,
+                    ))
+                } else {
+                    ProfileRepository.mapUserProfileResult(ProfileRepository.fetchMyInfo(userToken, uid))
+                }
             }
             fun doFollowToggle() {
                 val t = userToken
@@ -1690,6 +1720,11 @@ onReplyToQuote = { pid -> openReply(pid) },
                 following = followDisplay,
                 followState = followState,
                 onFollowToggle = { doFollowToggle() },
+                // 合成模式下「TA 的帖子」列两篇真实存在的老帖：点进去是原生帖页，返回两次回到原帖原楼层
+                syntheticThreads = if (userSynthetic) listOf(
+                    ProfileRepository.UserThreadRow(1505390L, "（合成）【2023】SDGun 社区引导入门总集引导帖", "0", "0", ""),
+                    ProfileRepository.UserThreadRow(135639L, "（合成）带三张老图的帖子", "0", "0", ""),
+                ) else null,
             )
             if (followVerify) {
                 androidx.compose.material3.AlertDialog(

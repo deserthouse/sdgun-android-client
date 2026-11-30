@@ -87,8 +87,9 @@ fun SecurityPage(
             Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            // A-9（AD10）：去掉「同源端点」这类技术用语
             Text(
-                "以下设置与官方 App 同步（同源端点）",
+                "这些设置与官方 App 通用，在哪边改都一样",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp),

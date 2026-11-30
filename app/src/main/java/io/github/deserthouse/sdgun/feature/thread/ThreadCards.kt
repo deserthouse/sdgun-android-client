@@ -36,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -48,11 +49,11 @@ import io.github.deserthouse.sdgun.data.repository.ThreadRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 头像占位：暂用首字母圆标（Coil 引入后替换为 AsyncImage）。 */
+/** 头像占位：首字母圆标（暂未引入图片库）；modifier 给调用方加点击等语义。 */
 @Composable
-fun AvatarPlaceholder(name: String?, sizeDp: Dp) {
+fun AvatarPlaceholder(name: String?, sizeDp: Dp, modifier: Modifier = Modifier) {
     Box(
-        Modifier
+        modifier
             .size(sizeDp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -65,6 +66,19 @@ fun AvatarPlaceholder(name: String?, sizeDp: Dp) {
         )
     }
 }
+
+/**
+ * A-8（AD09）：把一个子项的宽度上限压到所在行剩余宽度的 [fraction]（配合 maxLines=1 + 省略号）。
+ * 行里不带 weight 的子项是按顺序量的：名字一长，后面的「楼主」、楼层号就被挤出屏幕；
+ * 压住名字的上限后，其余各项保得住，楼层号始终在行尾。
+ */
+private fun Modifier.capWidth(fraction: Float): Modifier = this.then(
+    Modifier.layout { measurable, constraints ->
+        val capped = constraints.copy(maxWidth = (constraints.maxWidth * fraction).toInt().coerceAtLeast(0))
+        val p = measurable.measure(capped)
+        layout(p.width, p.height) { p.placeRelative(0, 0) }
+    },
+)
 
 /** 内容块渲染（A70-04 + AF29-04）：文本/图片/视频/附件/链接；
  * 视频与附件真实可点击（onOpenUrl 外开），链接文本可点。 */
@@ -156,39 +170,65 @@ fun BlockView(
  * 帖子图片：无图片库依赖的独立解码（Bitmap）；失败给语义占位框（A70-06 图标语义化同源）。
  * 解码协程绑 LaunchedEffect(url)——离开组合即取消（A70-04 离开零迟到写入）。
  */
+/**
+ * A-2：帖子图片的进程内缓存（按地址）。从资料页返回时帖子页重新组合，图片若重新解码，占位框（3:1）会先撑一下、
+ * 再换成真比例——上方的块一变高，恢复出来的滚动位置就对不上。命中缓存时第一次组合就是真尺寸。
+ * 上限 32 MB（解码时长边不超过 2048，一张通常 3 ~ 6 MB）。
+ */
+private object PostImageCache {
+    private val cache = object : android.util.LruCache<String, android.graphics.Bitmap>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
+    }
+
+    fun get(url: String): android.graphics.Bitmap? = cache.get(url)
+
+    fun put(url: String, bmp: android.graphics.Bitmap) {
+        cache.put(url, bmp)
+    }
+}
+
 @Composable
 fun PostImage(url: String, onClick: () -> Unit) {
-    var bitmap by remember(url) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(PostImageCache.get(url)) }
     var failed by remember(url) { mutableStateOf(false) }
+    // A-4（AD04）：失败时说清楚原因（HTTP 状态码 / 明文被拦 / 超时……），不再只有一句「加载失败」
+    var failReason by remember(url) { mutableStateOf("") }
     // B0-3（V3）：失败可重试——attempt 进 key 触发重载（A-R2「坏图可重试占位」兑现）
     var attempt by remember(url) { mutableIntStateOf(0) }
 
     LaunchedEffect(url, attempt) {
-        val decoded = withContext(Dispatchers.IO) {
+        if (bitmap != null) return@LaunchedEffect          // 缓存里有：不重新取
+        val (decoded, reason) = withContext(Dispatchers.IO) {
             try {
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 10000
                 conn.readTimeout = 15000
                 try {
-                    // A24-05：两段有界解码——先读字节+bounds，按采样率降解码内存
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    val bounds = android.graphics.BitmapFactory.Options().apply {
-                        inJustDecodeBounds = true
+                    val code = conn.responseCode
+                    if (code >= 400) {
+                        null to "图床返回 $code（图片可能已被删除）"
+                    } else {
+                        // A24-05：两段有界解码——先读字节+bounds，按采样率降解码内存
+                        val bytes = conn.inputStream.use { it.readBytes() }
+                        val bounds = android.graphics.BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        val sample = sampleSize(bounds.outWidth, bounds.outHeight, 2048)
+                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) to null
                     }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val sample = sampleSize(bounds.outWidth, bounds.outHeight, 2048)
-                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 } finally {
                     conn.disconnect()
                 }
             } catch (e: Exception) {
                 android.util.Log.w("PostImage", "fetch fail: $url -> ${e.javaClass.simpleName}: ${e.message}")
-                null
+                null to imageFailReason(e)
             }
         }
         bitmap = decoded
-        if (decoded == null) failed = true
+        failReason = reason ?: ""
+        if (decoded == null) failed = true else PostImageCache.put(url, decoded)
     }
 
     Box(
@@ -219,6 +259,14 @@ fun PostImage(url: String, onClick: () -> Unit) {
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (failReason.isNotEmpty()) {
+                        Text(
+                            failReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        )
+                    }
                     TextButton(onClick = {
                         failed = false
                         attempt++
@@ -229,6 +277,22 @@ fun PostImage(url: String, onClick: () -> Unit) {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             }
         }
+    }
+}
+
+/** A-4（AD04）：图片取不到时给用户看得懂的原因。纯函数，JVM 可测。 */
+fun imageFailReason(e: Throwable): String {
+    val msg = e.message.orEmpty()
+    return when {
+        e is java.net.SocketTimeoutException -> "连接图床超时"
+        e is java.net.UnknownHostException -> "找不到图床"
+        // 系统的明文限制（Android 9+ 默认禁止 http）：没验证过支持 HTTPS 的主机仍是明文地址，会被这样拦下
+        msg.contains("CLEARTEXT", ignoreCase = true) || msg.contains("Cleartext", ignoreCase = true) ->
+            "这张图是不安全的明文地址，系统已拦截"
+        e is javax.net.ssl.SSLException -> "安全连接失败"
+        msg.contains("403", ignoreCase = true) -> "图床拒绝访问（403）"
+        msg.contains("404", ignoreCase = true) -> "图片可能已被删除（404）"
+        else -> "网络错误，可重试"
     }
 }
 
@@ -253,6 +317,8 @@ fun FloorCard(
     onDownloadAttachment: (String, String) -> Unit = { _, _ -> },
     onLocateQuote: (Long) -> Unit = {},
     onReplyToQuote: (Long) -> Unit = {},
+    /** A-2（AD02）：点头像或名字，进这位作者的资料页（带作者编号） */
+    onOpenUser: (Long) -> Unit = {},
 ) {
     val blocks = remember(floor.pid, floor.contentHtml) {
         parseContentBlocks(floor.pid, floor.contentHtml)
@@ -260,12 +326,23 @@ fun FloorCard(
     val group = remember(blocks) { imageUrls(blocks) }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AvatarPlaceholder(floor.authorName, 28.dp)
+            // A-2（AD02）：头像和名字都能点，进作者的资料页；没有作者编号的（匿名）不可点
+            val uid = floor.authorId ?: 0L
+            AvatarPlaceholder(
+                floor.authorName, 28.dp,
+                modifier = Modifier.clickable(enabled = uid > 0) { onOpenUser(uid) },
+            )
             Spacer(Modifier.width(6.dp))
             Text(
                 floor.authorName ?: "匿名",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
+                // A-8（AD09）：名字过长时省略，不换行、不把后面的项挤走（最多占剩余宽度的六成）
+                modifier = Modifier
+                    .capWidth(0.6f)
+                    .clickable(enabled = uid > 0) { onOpenUser(uid) },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             // X1-2（A1104-F09）：勋章/认证/用户组小图标+IP 属地（supplemental_surface）
             floor.medalUrl?.let { FloorBadgeIcon(it, "勋章") }

@@ -281,7 +281,8 @@ private fun ShareSheet(forumUrl: String, h5Url: String?, onDismiss: () -> Unit, 
                         Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("H5 链接（手机浏览器可打开）")
+                            // A-9（AD10）：「H5」是技术用语，改说「网页链接」
+                            Text("网页链接（手机浏览器可打开）")
                             Text(
                                 "适合分享到手机；电脑浏览器可能打不开",
                                 style = MaterialTheme.typography.bodySmall,

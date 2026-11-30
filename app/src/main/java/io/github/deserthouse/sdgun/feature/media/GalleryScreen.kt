@@ -172,11 +172,17 @@ object GalleryBitmapLoader {
 
 @Composable
 fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
+    // A-4（AD04 / AD05）：查看器统一看原图、走安全地址——已验证主机的明文地址升级为 HTTPS，去掉压缩参数。
+    // 在入口处做一次，帖子页和网页桥两个来路都适用；页序不变，起始页照旧对得上
+    val urls = remember(data) {
+        data.urls.map { io.github.deserthouse.sdgun.feature.thread.originalImageUrl(
+            io.github.deserthouse.sdgun.feature.thread.resolveImageUrl(it)) }
+    }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val pagerState = rememberPagerState(initialPage = data.startIndex) { data.urls.size }
+        val pagerState = rememberPagerState(initialPage = data.startIndex) { urls.size }
         val scope = rememberCoroutineScope()
         // C4：全不透明背景（0.96 透底在浅色模式顶部露原页亮边）
         Box(
@@ -187,9 +193,9 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                key = { "$it:" + data.urls[it] },
+                key = { "$it:" + urls[it] },
             ) { page ->
-                GalleryPage(url = data.urls[page])
+                GalleryPage(url = urls[page])
             }
             // AV-03：按钮是可访问翻页入口，但不是手势修复的替代品
             if (pagerState.currentPage > 0) {

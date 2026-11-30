@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +35,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.BoardListRepository
@@ -127,14 +135,30 @@ fun SearchPage(
         containerColor = MaterialTheme.colorScheme.surface,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            // A-7（AD08）：输入法的搜索键、键盘上的回车、右边的「搜索」按钮走同一次提交（owner.search 里空词不提交）
+            fun submit() = owner.search(searchTopics, searchUsers)
             OutlinedTextField(
                 value = owner.query,
                 onValueChange = { owner.query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    // 硬件键盘的回车：在预览阶段截下来直接提交，不再落进输入框（也不让输入法再触发一遍）
+                    .onPreviewKeyEvent { e ->
+                        val enter = e.key == Key.Enter || e.key == Key.NumPadEnter
+                        if (enter) {
+                            if (e.type == KeyEventType.KeyUp) submit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 label = { Text(if (owner.mode == 0) "搜索圈子" else "搜索用户") },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit() }),
                 trailingIcon = {
-                    TextButton(onClick = { runSearch() }, enabled = owner.query.isNotBlank()) { Text("搜索") }
+                    TextButton(onClick = { submit() }, enabled = owner.query.isNotBlank()) { Text("搜索") }
                 },
             )
             TabRow(selectedTabIndex = owner.mode) {
@@ -221,7 +245,7 @@ fun SearchPage(
             ) {
                 TextButton(onClick = {
                     onOpenUrl("https://bbs.sdgun.com.cn/search.php?mod=forum&mobile=2")
-                }) { Text("帖子全文搜索（站内 H5）→") }
+                }) { Text("搜索帖子全文（打开网页版）→") }
             }
         }
     }

@@ -313,7 +313,8 @@ fun NotificationPage(
                     }
                 }
             }
-            }
+            // 列表留在这一列里（权限横幅、分类条之下，并且吃 Scaffold 的内边距）。2026-11-30 装机实测：
+            // 此前列表落在了列外面、从屏幕顶端画起——头两行被顶栏盖住，看着像凭空少了两条
             when (state) {
                 is UiState.InitialLoading -> Column(
                     Modifier.fillMaxSize(),
@@ -347,6 +348,7 @@ fun NotificationPage(
                 is UiState.Data<*> -> {
                     val d = state.value as NotifyData
                     LazyColumn(
+                        modifier = Modifier.weight(1f),      // 占横幅和分类条以下的剩余高度
                         contentPadding = PaddingValues(vertical = 6.dp),
                     ) {
                         items(d.categories, key = { it.name + it.summary }) { c ->
@@ -366,5 +368,6 @@ fun NotificationPage(
 
                 else -> {}
             }
+        }
         }
     }

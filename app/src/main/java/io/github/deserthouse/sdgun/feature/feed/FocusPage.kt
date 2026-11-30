@@ -70,6 +70,8 @@ fun FocusPage(
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
+    /** A-5（AD06）：各频道的滚动位置，由调用方在导航图之外持有（进帖子再返回时原样接上）；不给则页面自持 */
+    listStates: Map<FocusChannel, LazyListState>? = null,
     modifier: Modifier = Modifier,
 ) {
     // A24-04/R2：每频道独立滚动位置——keyed 子组合件承载（频道切换即切换组合节点，
@@ -79,6 +81,7 @@ fun FocusPage(
             state = state, currentChannel = currentChannel, channels = channels,
             onChannelSelect = onChannelSelect, onOpenTarget = onOpenTarget, onRetry = onRetry,
             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
+            listState = listStates?.get(currentChannel),
             modifier = modifier,
         )
     }
@@ -95,9 +98,11 @@ private fun FocusFeed(
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
+    listState: LazyListState? = null,
     modifier: Modifier = Modifier,
 ) {
-    val listState = rememberLazyListState()
+    // 调用方没给（预览 / 旧调用点）时自持一个
+    val listState = listState ?: rememberLazyListState()
     val ui by state.collectAsState()
     // A28-03 单一壳（审查补漏）：频道条不再借 topBar 槽（与 TabShell 顶栏构成结构双槽）；
     // status inset 由 TabShell 顶栏（M3 TopAppBar 默认 windowInsets）承担——A6 装机验证布局

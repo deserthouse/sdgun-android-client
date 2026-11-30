@@ -222,8 +222,8 @@ class HttpUploadTransport(
             return try {
                 val obj = org.json.JSONObject(body ?: return UploadOutcome.Fail("响应为空"))
                 val success = obj.opt("success")
-                if (success !is Boolean) return UploadOutcome.Fail("响应信封不可辨")
-                if (!success) return UploadOutcome.Fail(obj.optString("msg").ifBlank { "服务端拒绝" })
+                if (success !is Boolean) return UploadOutcome.Fail("服务器返回的内容无法识别，请稍后重试")
+                if (!success) return UploadOutcome.Fail(obj.optString("msg").ifBlank { "服务器拒绝了这次上传" })
                 val data = obj.optJSONObject("data")
                 UploadOutcome.Ok(
                     url = data?.optString("url")?.takeIf { it.isNotBlank() }

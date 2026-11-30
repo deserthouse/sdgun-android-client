@@ -121,8 +121,9 @@ fun LoginScreen(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+            // A-9（AD10）：去掉「同源接口」这类技术用语，说清楚和官方 App 是同一个账号
             Text(
-                "通过官方 App 同源接口登录；密码在本机加密后提交，不存储明文。",
+                "和官方 App 用的是同一个论坛账号；密码在本机加密后才发送，不保存明文。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -366,8 +367,9 @@ fun AccountScreen(
                     Text("已登录", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
                     Text(account, style = MaterialTheme.typography.titleMedium)
+                    // A-9（AD10）：旧文案说「个人中心、消息与收藏将在后续版本接入」——这些功能早就在了；换成不带技术用语的说法
                     Text(
-                        "API 会话（独立于网页登录）。原生个人中心、消息与收藏将在后续版本接入。",
+                        "这里的登录和网页版互不影响。消息、收藏、个人中心都可以直接在这里用。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

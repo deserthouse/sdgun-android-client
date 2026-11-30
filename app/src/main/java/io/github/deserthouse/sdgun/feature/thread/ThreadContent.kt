@@ -33,6 +33,37 @@ private val MEDIA_EXT = Regex("\\.(zip|rar|7z|pdf|mp3|mp4|apk|docx?|xlsx?)(([?#]
 /** 图源属性优先序：懒加载真图 data-original > Discuz file > 普通 src（2026-10-22 实测定案） */
 private val IMG_ATTRS = listOf("data-original", "file", "src")
 
+/** 已验证支持 HTTPS 的图床主机后缀：站点自己的域名（2026-11-25 验收实测：老帖里 http://bbs.sdgun.com.cn/… 的三张图换成 https，字节完全相同） */
+private val HTTPS_VERIFIED_HOSTS = listOf("sdgun.com.cn")
+
+private val HTTP_PREFIX = Regex("^http://([^/?#]+)(.*)$", RegexOption.IGNORE_CASE)
+
+/**
+ * A-4（AD04）：图片地址的安全形态。明文地址在**已验证支持 HTTPS** 的主机上统一升级协议——端口、路径和参数都保留；
+ * 别的主机的明文地址原样返回（继续被系统的明文限制拦住，不替没验证过的主机做主）。非 http:// 开头的原样返回。
+ * 纯函数，JVM 可测。
+ */
+fun resolveImageUrl(raw: String): String {
+    val m = HTTP_PREFIX.find(raw) ?: return raw
+    val authority = m.groupValues[1]
+    val host = authority.substringBefore(':').lowercase()
+    val verified = HTTPS_VERIFIED_HOSTS.any { host == it || host.endsWith(".$it") }
+    return if (verified) "https://$authority${m.groupValues[2]}" else raw
+}
+
+private val IMAGE_PROCESS_QUERY = Regex("^(imageView2?|imageMogr2?)(/.*)?$", RegexOption.IGNORE_CASE)
+
+/**
+ * A-4（AD05）：原图地址。站方图床用七牛风格的参数出压缩图（例：`…/a.jpg?imageView2/3/w/600/q/75`，600 像素宽），
+ * 去掉以 imageView2 开头的那一段查询串就是原图；其余查询参数保留。没有压缩参数的原样返回。纯函数，JVM 可测。
+ */
+fun originalImageUrl(url: String): String {
+    val q = url.indexOf('?')
+    if (q < 0) return url
+    val kept = url.substring(q + 1).split('&').filter { it.isNotEmpty() && !IMAGE_PROCESS_QUERY.containsMatchIn(it) }
+    return if (kept.isEmpty()) url.substring(0, q) else url.substring(0, q + 1) + kept.joinToString("&")
+}
+
 /** 实体解码（&nbsp;&lt;&gt;&amp;&quot;&#39; + 数字实体） */
 internal fun decodeEntities(s: String): String = s
     .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value }
@@ -133,7 +164,8 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
                         src.contains("/emotion/", ignoreCase = true)
                     )
                 if (src != null && src.startsWith("http") && !isEmotion) {
-                    out += ContentBlock.Image("${pid}_i${n++}", src)
+                    // A-4（AD04）：老帖的明文图片地址，在已验证支持 HTTPS 的主机上升级协议（否则被系统的明文限制拦截，显示加载失败）
+                    out += ContentBlock.Image("${pid}_i${n++}", resolveImageUrl(src))
                 }
             }
             "video" -> out += ContentBlock.Video("${pid}_v${n++}", mk.payload ?: continue)
