@@ -1,8 +1,10 @@
 package io.github.deserthouse.sdgun
 
+import io.github.deserthouse.sdgun.core.image.CLEARTEXT_PERMITTED_HOSTS
 import io.github.deserthouse.sdgun.core.image.SdImages
 import io.github.deserthouse.sdgun.core.image.avatarUrlFor
 import io.github.deserthouse.sdgun.core.image.normalizeImageUrl
+import io.github.deserthouse.sdgun.core.image.resolveRedirectUrl
 import io.github.deserthouse.sdgun.core.image.resolveSecureImageUrl
 import io.github.deserthouse.sdgun.data.repository.FeedTarget
 import io.github.deserthouse.sdgun.data.repository.NewsRepository
@@ -14,6 +16,7 @@ import io.github.deserthouse.sdgun.feature.thread.parseContentBlocks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.File
 
 /**
  * 对照官方客户端的差距审查（2026-11-30，docs/official_gap_audit_2026-11-30.md）批 A0 里纯逻辑部分的回归：
@@ -70,6 +73,42 @@ class GapAuditFixesTest {
         assertEquals("http://notsdgun.com.cn/x.jpg", resolveSecureImageUrl("http://notsdgun.com.cn/x.jpg"))
         assertEquals("http://sdgun.com.cn.evil.example/x.jpg", resolveSecureImageUrl("http://sdgun.com.cn.evil.example/x.jpg"))
         assertEquals("http://evilpicapp.sdgun.net.evil.example/x.jpg", resolveSecureImageUrl("http://evilpicapp.sdgun.net.evil.example/x.jpg"))
+    }
+
+    // ---------------- 跳转的下一站（2026-12-03 批 A1a 读图时发现：封面被 302 到明文后一直是留白框）----------------
+
+    @Test
+    fun `缩略图地址被 302 到站点域名的明文地址时，下一站换成 https（实测「最新」前两页 40 张封面里 3 张如此）`() {
+        val base = "https://bbs.sdgun.com.cn/source/plugin/magmobileapi/magmobileapi.php?mag_mod=forum&mag_fuc=imageThumb&mod=imageThumb&aid=231623&size=400x400&key=45aad2a110ccad6bd39e6d27782b9e84"
+        assertEquals(
+            "https://bbs.sdgun.com.cn/data/attachment/image/231623_400_400.jpg?mobile=1",
+            resolveRedirectUrl(base, "http://bbs.sdgun.com.cn/./data/attachment/image/231623_400_400.jpg?mobile=1"),
+        )
+    }
+
+    @Test
+    fun `跳到安全配置按明文放行的主机照常跟；跳到没验证过的明文主机、它的子域、或没有 Location 就不跟`() {
+        assertEquals("http://sdgun.ymgames.com.cn/a.jpg", resolveRedirectUrl("http://sdgun.ymgames.com.cn/x", "http://sdgun.ymgames.com.cn/a.jpg"))
+        assertNull(resolveRedirectUrl("https://bbs.sdgun.com.cn/x", "http://other.example/a.jpg"))
+        assertNull(resolveRedirectUrl("https://bbs.sdgun.com.cn/x", "http://sub.ymgames.com.cn/a.jpg"))
+        assertNull(resolveRedirectUrl("https://bbs.sdgun.com.cn/x", null))
+        assertNull(resolveRedirectUrl("https://bbs.sdgun.com.cn/x", "  "))
+    }
+
+    @Test
+    fun `相对的 Location 按当前地址补全；https 的下一站原样跟`() {
+        assertEquals("https://bbs.sdgun.com.cn/data/attachment/a.jpg", resolveRedirectUrl("https://bbs.sdgun.com.cn/x/y.php?q=1", "/data/attachment/a.jpg"))
+        assertEquals("https://bbs.sdgun.com.cn/x/a.jpg", resolveRedirectUrl("https://bbs.sdgun.com.cn/x/y.php", "a.jpg"))
+        assertEquals("https://picapp.sdgun.net/p/a.jpg", resolveRedirectUrl("https://bbs.sdgun.com.cn/x", "https://picapp.sdgun.net/p/a.jpg"))
+    }
+
+    @Test
+    fun `明文放行清单与安全配置 XML 一致（两处各写一份，靠这条测试对齐）`() {
+        val xml = File("src/main/res/xml/network_security_config.xml").readText()
+        val permitted = Regex("<domain-config[^>]*cleartextTrafficPermitted=\"true\"[^>]*>(.*?)</domain-config>", RegexOption.DOT_MATCHES_ALL)
+            .find(xml)!!.groupValues[1]
+        val hosts = Regex("<domain[^>]*>([^<]+)</domain>").findAll(permitted).map { it.groupValues[1].trim() }.sorted().toList()
+        assertEquals(hosts, CLEARTEXT_PERMITTED_HOSTS.sorted())
     }
 
     @Test
@@ -133,10 +172,10 @@ class GapAuditFixesTest {
     }
 
     @Test
-    fun `整个频道的响应：列表里每一条都进得来（修复前 parseNewsList 对这四个频道返回空表）`() {
+    fun `整个频道的响应：列表里每一条都进得来（修复前对这四个频道返回空表）`() {
         val items = (1..23).joinToString(",") { i -> feedItemJson("/mag/circle/v1/forum/threadViewPage?tid=${4000000 + i}", typeValue = "${4000000 + i}").replace("\"id\":5248519", "\"id\":$i") }
         val json = """{"success":true,"code":100,"cat_name":"玩具交易区","list":[$items]}"""
-        val list = NewsRepository.parseNewsList(json)
+        val list = (NewsRepository.parseChannelPage(json) as io.github.deserthouse.sdgun.data.repository.ChannelPage.Ok).items
         assertEquals(23, list.size)
         assertEquals(FeedTarget.Thread(4000001L), list.first().target)
         assertEquals("玩具交易区", list.first().source)

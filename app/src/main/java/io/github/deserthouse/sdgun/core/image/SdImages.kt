@@ -2,6 +2,7 @@ package io.github.deserthouse.sdgun.core.image
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -16,10 +17,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -30,22 +34,64 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * 小图加载器：头像、板块图标、表情、封面都走这里。进程内 LRU 缓存 + 同一地址并发合并 +
- * 取不到的一分钟内不再重取（列表滚动时同一行反复出现，不至于每次都去撞）。
+ * 小图加载器：头像、板块图标、表情、封面都走这里。进程内 LRU 缓存 + 同一地址并发合并。
+ * 取不到时自动重试几次，间隔逐次拉长；用完就停，隔一分钟再有请求才从头来（A-23，Codex AND-04：
+ * 旧实现失败后一分钟内不再重取，而一分钟过后也不会自己再取——图片一直留在屏上就永远是占位）。
  * 地址一律先过 [normalizeImageUrl]；解码按最长边 [maxEdge] 降采样。
  * 帖子正文的大图仍走 `feature.thread.PostImage`（它有自己的失败说明与重试）。
  */
 object SdImages {
+    /** 自动重试的间隔（毫秒），按失败次数依次取；用完为止 */
+    val BACKOFF_MS = longArrayOf(1_500, 4_000, 10_000, 25_000)
+
+    /** 失败后隔这么久再有请求，就当作新的开始（列表滚出滚回、重新进页） */
+    const val FAILED_RESET_MS = 60_000L
+
+    /**
+     * 纯函数：上一次失败之后要不要再自动取一次。[failures]=已经连续失败几次，[sinceFailureMs]=离上次失败多久。
+     * 返回这次取之前要等多久；负数=不再自动取（等用户点重试，或隔 [FAILED_RESET_MS] 再来）。
+     */
+    fun retryDelayMs(failures: Int, sinceFailureMs: Long): Long {
+        if (failures <= 0) return 0
+        if (sinceFailureMs >= FAILED_RESET_MS) return 0
+        val index = failures - 1
+        if (index >= BACKOFF_MS.size) return -1
+        return (BACKOFF_MS[index] - sinceFailureMs).coerceAtLeast(0)
+    }
+
     private val cache = object : android.util.LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     private val inflight = HashMap<String, Deferred<Bitmap?>>()
-    /** 取不到的地址 → 失败的时刻（毫秒）。一分钟内不再重取，过了再试——刚打开时断网、随后联网的情况不至于整局都是占位 */
-    private val failed = HashMap<String, Long>()
-    private const val FAILED_TTL_MS = 60_000L
+
+    /** 取不到的地址 → 连续失败了几次、上次失败的时刻（毫秒） */
+    private class Failure(var count: Int, var at: Long)
+
+    private val failed = HashMap<String, Failure>()
     private const val UA = "Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+
+    // debug 构建的故障注入（广播接收器只在 debug 构建注册，见 MainActivity）：接下来这么多次取图直接当失败。
+    // 写完落盘（上机脚本先注入、再冷启），新进程起来时由 restoreDebugFault 装回来
+    @Volatile
+    var debugFailNext: Int = 0
+        private set
+
+    fun setDebugFault(count: Int) {
+        debugFailNext = count.coerceAtLeast(0)
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.IMAGE,
+            debugFailNext.takeIf { it > 0 }?.toString(),
+        )
+    }
+
+    fun restoreDebugFault() {
+        if (debugFailNext != 0) return
+        debugFailNext = io.github.deserthouse.sdgun.core.model.DebugFaultStore.take(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.IMAGE,
+        )?.toIntOrNull() ?: 0
+    }
 
     private fun key(url: String, maxEdge: Int) = "$url#$maxEdge"
 
@@ -54,32 +100,66 @@ object SdImages {
         return cache.get(key(u, maxEdge))
     }
 
+    /** 用户点了「重试」：清掉这个地址的失败记录，下次 [load] 立刻取 */
+    fun forgetFailure(url: String?, maxEdge: Int = 512) {
+        val u = normalizeImageUrl(url) ?: return
+        synchronized(failed) { failed.remove(key(u, maxEdge)) }
+    }
+
+    /**
+     * 取一张图。失败不会立刻返回：留在画面上的组件会按退避间隔再试，直到取到、自动重试用完，或者组件离开画面
+     * （调用方的协程被取消）——所以重试只发生在图片真的还显示着的时候，离开画面后既没有多余请求，也没有迟到回写。
+     */
     suspend fun load(url: String?, maxEdge: Int = 512): Bitmap? {
         val u = normalizeImageUrl(url) ?: return null
         val k = key(u, maxEdge)
-        cache.get(k)?.let { return it }
-        synchronized(failed) {
-            val at = failed[k]
-            if (at != null && android.os.SystemClock.elapsedRealtime() - at < FAILED_TTL_MS) return null
+        while (true) {
+            cache.get(k)?.let { return it }
+            val wait = synchronized(failed) {
+                val f = failed[k] ?: return@synchronized 0L
+                retryDelayMs(f.count, android.os.SystemClock.elapsedRealtime() - f.at)
+            }
+            if (wait < 0) return null
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            // 失败记录是在真正发请求的那个协程里写的：同一张图同时有几个组件在等，也只算一次失败
+            val job = lock.withLock {
+                inflight[k] ?: scope.async {
+                    val b = fetch(u, maxEdge)
+                    synchronized(failed) {
+                        if (b != null) failed.remove(k) else {
+                            val f = failed[k]
+                            if (f == null) failed[k] = Failure(1, android.os.SystemClock.elapsedRealtime())
+                            else {
+                                f.count++
+                                f.at = android.os.SystemClock.elapsedRealtime()
+                            }
+                        }
+                    }
+                    b
+                }.also { inflight[k] = it }
+            }
+            val bmp = try {
+                job.await()
+            } finally {
+                lock.withLock { inflight.remove(k) }
+            }
+            if (bmp != null) {
+                cache.put(k, bmp)
+                return bmp
+            }
         }
-        val job = lock.withLock { inflight[k] ?: scope.async { fetch(u, maxEdge) }.also { inflight[k] = it } }
-        val bmp = try {
-            job.await()
-        } finally {
-            lock.withLock { inflight.remove(k) }
-        }
-        synchronized(failed) {
-            if (bmp != null) failed.remove(k) else failed[k] = android.os.SystemClock.elapsedRealtime()
-        }
-        if (bmp != null) cache.put(k, bmp)
-        return bmp
     }
 
     private fun fetch(url: String, maxEdge: Int): Bitmap? = try {
-        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", UA)
+        if (debugFailNext > 0) {
+            debugFailNext--
+            // 这份故障已经在活着的进程里用上了，落盘的那份只留给「注入后冷启」的情况，用掉就删
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+                io.github.deserthouse.sdgun.core.model.DebugFaultStore.IMAGE, null,
+            )
+            throw java.io.IOException("debug fault")
+        }
+        val conn = openImageConnection(url, 8000, 12000, UA)
         try {
             if (conn.responseCode >= 400) {
                 null
@@ -100,6 +180,40 @@ object SdImages {
         null
     }
 
+    /**
+     * 打开图片连接并跟完跳转，返回最后一站的连接（调用方读响应码和正文，用完 disconnect）。
+     * 不让 HttpURLConnection 自己跟：站点会把一部分 https 缩略图地址 302 到明文
+     * （`http://bbs.sdgun.com.cn/./data/attachment/image/…`），内置的跟法跟过去就被应用自己的安全配置拦掉，
+     * 而那个地址走 https 是 200、字节相同（2026-12-03 实测「最新」前两页 40 张封面里 3 张如此——它们一直是留白框）。
+     * 每一站都过 [resolveRedirectUrl]：它返回 null、或跳转超过 [MAX_IMAGE_REDIRECTS] 次，抛 IOException。
+     * [userAgent] 为 null 时用系统默认值（帖子正文图一直是）。
+     */
+    internal fun openImageConnection(
+        url: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        userAgent: String?,
+    ): java.net.HttpURLConnection {
+        var current = url
+        repeat(MAX_IMAGE_REDIRECTS) {
+            val conn = java.net.URL(current).openConnection() as java.net.HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            if (userAgent != null) conn.setRequestProperty("User-Agent", userAgent)
+            val code = conn.responseCode
+            // 内置跟法认的也是这五种；304 之类照旧交给调用方当普通响应处理
+            if (code !in REDIRECT_CODES) return conn
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            current = resolveRedirectUrl(current, location)
+                ?: throw java.io.IOException("redirect to a cleartext address the app does not permit: $location")
+        }
+        throw java.io.IOException("too many redirects")
+    }
+
+    private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
     /** 让解码后的最长边不小于 maxEdge（保证清晰）同时尽量小：采样率取 2 的幂（纯函数，JVM 可测） */
     fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
         val longest = maxOf(width, height)
@@ -110,7 +224,11 @@ object SdImages {
     }
 }
 
-/** 取到真图就画图；没给地址或取不到时画 [fallback]。[modifier] 由调用方给尺寸与点击等语义。 */
+/**
+ * 取到真图就画图；没给地址或还没取到时画 [fallback]。[modifier] 由调用方给尺寸与点击等语义。
+ * 取不到时留在画面上会自动重试（见 [SdImages.load]）；[retryLabel] 给大图用——自动重试用完后在占位上叠「点击重试」。
+ * 小图（头像、表情、缩略图）不叠：它们多半本身就在一个可点的行里，点一下却变成重试会出乎意料。
+ */
 @Composable
 fun RemoteImage(
     url: String?,
@@ -118,11 +236,18 @@ fun RemoteImage(
     shape: Shape,
     contentDescription: String? = null,
     maxEdge: Int = 512,
+    retryLabel: Boolean = false,
     fallback: @Composable () -> Unit,
 ) {
     var bmp by remember(url, maxEdge) { mutableStateOf(SdImages.peek(url, maxEdge)) }
-    LaunchedEffect(url, maxEdge) {
-        if (bmp == null) bmp = SdImages.load(url, maxEdge)
+    var failed by remember(url, maxEdge) { mutableStateOf(false) }
+    var attempt by remember(url, maxEdge) { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(url, maxEdge, attempt) {
+        if (bmp == null) {
+            // 组件离开画面时这个协程被取消，走不到赋值——没有迟到回写
+            val b = SdImages.load(url, maxEdge)
+            if (b != null) bmp = b else failed = true
+        }
     }
     val b = bmp
     if (b != null) {
@@ -133,7 +258,25 @@ fun RemoteImage(
             modifier = modifier.clip(shape),
         )
     } else {
-        Box(modifier.clip(shape), contentAlignment = Alignment.Center) { fallback() }
+        Box(modifier.clip(shape), contentAlignment = Alignment.Center) {
+            fallback()
+            if (failed && retryLabel && url != null) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .clickable {
+                            SdImages.forgetFailure(url, maxEdge)
+                            failed = false
+                            attempt++
+                        }
+                        .semantics { this.contentDescription = "图片没加载出来，点击重试" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("点击重试", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                }
+            }
+        }
     }
 }
 

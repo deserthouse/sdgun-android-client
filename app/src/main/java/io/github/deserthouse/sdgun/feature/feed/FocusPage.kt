@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -75,6 +76,10 @@ fun FocusPage(
     onOpenAuthor: (Long) -> Unit = {},
     /** A-5（AD06）：各频道的滚动位置，由调用方在导航图之外持有（进帖子再返回时原样接上）；不给则页面自持 */
     listStates: Map<FocusChannel, LazyListState>? = null,
+    /** A-19：下拉指示器（刷新在途）；旧数据态同样能下拉 */
+    refreshing: Boolean = false,
+    /** A-18：上一次追加失败的原因；有值时列表尾部出「重试」行，自动预取停住 */
+    appendError: String? = null,
     modifier: Modifier = Modifier,
 ) {
     // A24-04/R2：每频道独立滚动位置——keyed 子组合件承载（频道切换即切换组合节点，
@@ -86,6 +91,7 @@ fun FocusPage(
             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
             onOpenAuthor = onOpenAuthor,
             listState = listStates?.get(currentChannel),
+            refreshing = refreshing, appendError = appendError,
             modifier = modifier,
         )
     }
@@ -104,6 +110,8 @@ private fun FocusFeed(
     onLoadMore: () -> Unit,
     onOpenAuthor: (Long) -> Unit = {},
     listState: LazyListState? = null,
+    refreshing: Boolean = false,
+    appendError: String? = null,
     modifier: Modifier = Modifier,
 ) {
     // 调用方没给（预览 / 旧调用点）时自持一个
@@ -156,30 +164,36 @@ private fun FocusFeed(
                 s.message, modifier = Modifier.padding(16.dp),
             )
 
-            is UiState.Data<*> -> B1PullToRefresh(
-                refreshing = false, onRefresh = onRetry,
-            ) {
-                FeedList(
-                    items = @Suppress("UNCHECKED_CAST") (s as UiState.Data<List<NewsItem>>).value,
-                    stale = null, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                    onOpenAuthor = onOpenAuthor, listState = listState,
-                )
+            // A-19：正常、旧数据、刷新中三种走同一个分支——旧数据态也能下拉重试；
+            // 分成三个分支的话状态一换列表就被重建，「刷新失败」的横幅也撤掉了下拉
+            is UiState.Data<*>, is UiState.Stale<*>, is UiState.Refreshing<*> -> {
+                @Suppress("UNCHECKED_CAST")
+                val items = when (s) {
+                    is UiState.Data<*> -> s.value as List<NewsItem>
+                    is UiState.Stale<*> -> s.stale as List<NewsItem>
+                    else -> (s as UiState.Refreshing<List<NewsItem>>).stale
+                }
+                // 刷新失败的横幅浮在列表上方，不做列表的第 0 项（原因见 RetryBanner）；重试在途时先让位给下拉指示器
+                val staleMessage = (s as? UiState.Stale<*>)?.error?.takeIf { !refreshing }
+                Box {
+                    B1PullToRefresh(refreshing = refreshing, onRefresh = onRetry) {
+                        FeedList(
+                            items = items,
+                            appendError = appendError,
+                            onOpenTarget = onOpenTarget,
+                            padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                            hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
+                            onOpenAuthor = onOpenAuthor, listState = listState,
+                        )
+                    }
+                    if (staleMessage != null) {
+                        io.github.deserthouse.sdgun.core.designsystem.RetryBanner(
+                            staleMessage, onRetry = onRetry,
+                            modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
+                        )
+                    }
+                }
             }
-
-            is UiState.Refreshing<*> -> FeedList(
-                items = @Suppress("UNCHECKED_CAST") (s as UiState.Refreshing<List<NewsItem>>).stale,
-                stale = null, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                onOpenAuthor = onOpenAuthor, listState = listState,
-            )
-
-            is UiState.Stale<*> -> FeedList(
-                items = @Suppress("UNCHECKED_CAST") (s as UiState.Stale<List<NewsItem>>).stale,
-                stale = s.error, onOpenTarget = onOpenTarget, padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
-                onOpenAuthor = onOpenAuthor, listState = listState,
-            )
         }
         }
     }
@@ -188,18 +202,20 @@ private fun FocusFeed(
 @Composable
 private fun FeedList(
     items: List<NewsItem>,
-    stale: String?,
     onOpenTarget: (io.github.deserthouse.sdgun.data.repository.FeedTarget?) -> Unit,
     padding: androidx.compose.foundation.layout.PaddingValues,
     hasMore: Boolean,
     loadingMore: Boolean,
     onLoadMore: () -> Unit,
     onOpenAuthor: (Long) -> Unit = {},
+    appendError: String? = null,
     listState: androidx.compose.foundation.lazy.LazyListState,
 ) {
-    // B1-4：尾部预取（倒数 3 项进视口即自动加载）——「加载更多」钮降级为状态指示
+    // B1-4：尾部预取（倒数 3 项进视口即自动加载）——「加载更多」钮降级为状态指示。
+    // A-18：追加失败后自动预取停住，失败的页只由用户点「重试」再取
     io.github.deserthouse.sdgun.core.designsystem.InfiniteScrollHandler(
-        listState = listState, isLoadingMore = loadingMore, hasMore = hasMore,
+        listState = listState, isLoadingMore = loadingMore,
+        hasMore = hasMore && appendError == null,
         onLoadMore = onLoadMore,
     )
     LazyColumn(
@@ -208,25 +224,16 @@ private fun FeedList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (stale != null) {
-            item(key = "stale") {
-                Text(
-                    stale,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                )
-            }
-        }
         items(items, key = { it.id }) { item ->
             FeedCard(item, enabled = item.target != null, onOpenAuthor = onOpenAuthor) {
                 item.target?.let(onOpenTarget)
             }
         }
-        if (hasMore) {
+        if (appendError != null) {
+            item(key = "append_error") {
+                io.github.deserthouse.sdgun.core.designsystem.RetryBanner(appendError, onRetry = onLoadMore)
+            }
+        } else if (hasMore) {
             item(key = "load_more") {
                 // B1-4：自动预取后仅余加载指示（点击保留兜底）
                 TextButton(
@@ -315,6 +322,7 @@ private fun FocusCover(url: String) {
         shape = shape,
         contentDescription = "封面",
         maxEdge = 1080,
+        retryLabel = true,
     ) {}
 }
 

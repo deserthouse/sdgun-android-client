@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
     // 仅 debug 构建注册：b64→JS 求值桥，供 AVD 自动化驱动 WebView 表单
     // （release 不编译进签名产物；导出范围=本机模拟器调试面）
     private var debugJsReceiver: BroadcastReceiver? = null
+    private var debugFaultReceiver: BroadcastReceiver? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -148,6 +149,33 @@ class MainActivity : ComponentActivity() {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 registerReceiver(debugJsReceiver, filter)
             }
+            // A-18 / A-23：故障注入，上机脚本验证失败态用（同样只在 debug 构建、调试桥开着时注册）。
+            // target=news（默认）：聚焦接口接下来 count 次请求回成 kind；target=image：接下来 count 次取图直接当失败。
+            // kind: transport（没回应）/ business（success:false）/ malformed（HTML 错误页）/ off
+            debugFaultReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, i: Intent) {
+                    val kind = i.getStringExtra("kind")
+                    val count = i.getIntExtra("count", 1)
+                    if (i.getStringExtra("target") == "image") {
+                        io.github.deserthouse.sdgun.core.image.SdImages.setDebugFault(
+                            if (kind == null || kind == "off") 0 else count,
+                        )
+                    } else {
+                        io.github.deserthouse.sdgun.data.repository.NewsRepository.setFault(kind, count)
+                    }
+                }
+            }
+            val faultFilter = IntentFilter("io.github.deserthouse.sdgun.FAULT")
+            if (Build.VERSION.SDK_INT >= 33) {
+                // 和上面的调试桥同口径：adb shell 的广播也要能送到（RECEIVER_NOT_EXPORTED 会拦掉）
+                registerReceiver(debugFaultReceiver, faultFilter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(debugFaultReceiver, faultFilter)
+            }
+            // 上机脚本先注入、再冷启：把上一次进程落盘的故障装回来
+            io.github.deserthouse.sdgun.data.repository.NewsRepository.restoreFault()
+            io.github.deserthouse.sdgun.core.image.SdImages.restoreDebugFault()
         }
 
         setContent {
@@ -160,6 +188,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         debugJsReceiver?.let { runCatching { unregisterReceiver(it) } }
+        debugFaultReceiver?.let { runCatching { unregisterReceiver(it) } }
         state.destroyed = true
         state.onCleared?.invoke()
         // A-06 残余：销毁时完成挂起的文件选择回调（恰好一次，取消=null）
@@ -184,9 +213,12 @@ class MainActivity : ComponentActivity() {
             when (val t = io.github.deserthouse.sdgun.core.navigation.TargetParser.parse(uri.toString())) {
                 is io.github.deserthouse.sdgun.core.navigation.Target.Board ->
                     state.pendingNativeRoute = "board/${t.fid}"
-                is io.github.deserthouse.sdgun.core.navigation.Target.Thread ->
+                is io.github.deserthouse.sdgun.core.navigation.Target.Thread -> {
                     state.pendingNativeRoute =
                         "thread/${t.tid}/0" + (t.pid?.let { "?pid=$it" } ?: "")
+                    // A-20：带楼层的深链记一条定位请求；落到哪个栈项由 AppRoot 在导航后绑定
+                    if (t.pid != null) state.threadLocate.request(t.tid, t.pid)
+                }
                 is io.github.deserthouse.sdgun.core.navigation.Target.User ->
                     state.pendingNativeRoute = "user/${t.uid}"
                 else -> state.pendingNativeRoute = "focus"
@@ -227,6 +259,15 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         navController.navigate("search") { launchSingleTop = true }
     }
 
+    /** 站内打开帖子。带楼层：进页面后定位到那一楼（A-20，与深链走同一条定位请求） */
+    fun openThread(tid: Long, pid: Long?) {
+        if (pid != null) state.threadLocate.request(tid, pid)
+        navController.navigate("thread/$tid/0" + (pid?.let { "?pid=$it" } ?: "")) {
+            launchSingleTop = true
+        }
+        state.threadLocate.bind(navController.currentBackStackEntry?.id)
+    }
+
     fun navigateTab(index: Int) {
         val route = when (index) {
             0 -> "focus"
@@ -260,6 +301,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         val route = state.pendingNativeRoute
         if (state.nativeRouteTick > 0 && route != null) {
             navController.navigate(route) { launchSingleTop = true }
+            state.threadLocate.bind(navController.currentBackStackEntry?.id)
             state.pendingNativeRoute = null
         }
     }
@@ -313,9 +355,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             navController.navigate("board/${t.fid}") { launchSingleTop = true }; return
         }
         if (t is io.github.deserthouse.sdgun.core.navigation.Target.Thread) {
-            navController.navigate("thread/${t.tid}/0" + (t.pid?.let { "?pid=$it" } ?: "")) {
-                launchSingleTop = true
-            }
+            openThread(t.tid, t.pid)
             return
         }
         if (t is io.github.deserthouse.sdgun.core.navigation.Target.User) {
@@ -371,6 +411,12 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val focusListStates = FocusChannel.entries.associateWith {
         androidx.compose.foundation.lazy.rememberLazyListState()
     }
+    // A-22（Codex 2026-12-01 审查）：板块页、帖子页的数据同样提到导航图之外持有。
+    // 此前这两页进了帖子 / 作者页再返回时从头组合，数据从第 1 页重拉——板块翻过第 1 页的话，
+    // 恢复出来的滚动位置落在只有第 1 页的列表上，被挤到第 1 页末尾（实测目标行下移 905 px）
+    val pageScope = rememberCoroutineScope()
+    val boardVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, BoardViewModel>(12) }
+    val threadVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, ThreadViewModel>(6) }
     NavHost(navController = navController, startDestination = "focus") {
         // ── 一级 tab 0：聚焦（G2-A02 原生资讯流，频道条+内容卡）──
         composable("focus") {
@@ -378,6 +424,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             val channel = focusChannel
             // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
             LaunchedEffect(Unit) { vm.select(channel) }
+            val focusStatus by vm.status(channel).collectAsState()
             TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() }) {
                 val nfs by prefs.nativeFontScale.collectAsState()
                 io.github.deserthouse.sdgun.core.designsystem.ReadingTheme(nfs) {
@@ -405,13 +452,16 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     }
                 },
                     onRetry = { vm.load(channel) },
-                    hasMore = vm.hasMore(channel),
-                    loadingMore = vm.loadingMore(channel),
+                    hasMore = focusStatus.hasMore,
+                    loadingMore = focusStatus.appending,
                     onLoadMore = { vm.loadMore(channel) },
                     // A0-6：卡片上点作者头像或名字 → 这位作者的资料页
                     onOpenAuthor = { uid -> if (uid > 0) navController.navigate("user/$uid") },
                     // A-5（AD06）：各频道的滚动位置由导航图之外持有，返回时回到原来那张卡
                     listStates = focusListStates,
+                    // A-18 / A-19：下拉指示器、追加失败的原因
+                    refreshing = focusStatus.refreshing,
+                    appendError = focusStatus.appendError,
                     modifier = Modifier.fillMaxSize(),
                 )
                 }
@@ -453,9 +503,16 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             val fid = entry.arguments?.getString("fid")?.toLongOrNull() ?: 0L
             val fallbackName = entry.arguments?.getString("name") ?: ""
             // A24-06：状态迁入 BoardViewModel（代际+互斥+空尾页原子；MainActivity 只留路由接线）
-            val bvmScope = rememberCoroutineScope()
-            val bvm = remember(fid) { BoardViewModel(bvmScope) }
-            LaunchedEffect(fid) { if (fid > 0L) bvm.start(fid) }
+            // A-22：ViewModel 由导航图之外的 boardVms 持有——进帖子 / 作者页再返回时行、翻页、筛选都还在。
+            // 新打开（新的返回栈条目）照旧从头取：默认排序、第 1 页；只有「返回到已经在看的那一页」才接上
+            val bvm = boardVms.getOrCreate(fid) { BoardViewModel(pageScope) }
+            var boardVisited by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(fid) {
+                if (fid > 0L) {
+                    if (boardVisited) bvm.ensureStarted(fid) else bvm.start(fid)
+                    boardVisited = true
+                }
+            }
             if (fid <= 0L) {
                 LaunchedEffect(Unit) { navController.popBackStack() }
             } else {
@@ -543,6 +600,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     onFilterChange = { o, t -> bvm.setFilter(fid, o, t) },
                     onRefresh = { bvm.refresh(fid) },
                     isLoadingMore = bvm.paging,
+                    // A-21：首屏没取到时的「重试」、追加失败的原因
+                    onRetry = { bvm.refresh(fid) },
+                    appendError = bvm.appendError,
                     onPostThread = {
                         postState = MutationState.Draft
                         postOpen = true
@@ -673,8 +733,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         composable("thread/{tid}/{fid}?pid={pid}") { entry ->
             val tid = entry.arguments?.getString("tid")?.toLongOrNull() ?: 0L
             val fid = entry.arguments?.getString("fid")?.toLongOrNull() ?: 0L
-            val deepPid = entry.arguments?.getString("pid")?.toLongOrNull()?.takeIf { it > 0 }
-            var deepPidConsumed by remember(tid) { mutableStateOf(deepPid == null) }
+            // A-20（Codex AND-05）：深链 / 站内链接的楼层定位按「请求序号」消费（ThreadLocateRequests），不看路由参数。
+            // 处理过的序号跟着返回栈保存：进作者页再返回、进程重建，页面从头组合也不重放定位
+            var handledLocateSeq by androidx.compose.runtime.saveable.rememberSaveable(tid) {
+                mutableIntStateOf(io.github.deserthouse.sdgun.core.navigation.ThreadLocateRequests.NONE)
+            }
             val scope = rememberCoroutineScope()
             // ── G4 写操作（真实写入验收=用户 MANUAL；AVD 走查用 debug 假服务，零触网）──
             // Q2：网关上提 NavHost 级（mutGateway）——thread/收藏/用户/会话四处共用
@@ -723,8 +786,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 }
             }
             // A24-06：读态迁入 ThreadViewModel（代际+取消+互斥+空尾页原子）
-            val tvmScope = rememberCoroutineScope()
-            val tvm = remember(tid) { ThreadViewModel(tvmScope) }
+            // A-22：ViewModel 由导航图之外的 threadVms 持有——读到后面的楼层再进作者页 / 图集，返回时楼层和位置都在
+            // （此前返回时楼层从第 1 页重拉：实测读到第 76~80 楼、返回落回第 49~52 楼）
+            val tvm = threadVms.getOrCreate(tid) { ThreadViewModel(pageScope) }
             val opState = tvm.opState
             val floorsState = tvm.floorsState
             fun doApplaud(pid: Long) {
@@ -820,7 +884,14 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 }
             }
 
-            LaunchedEffect(tid) { if (tid > 0L) tvm.start(tid, fid) }
+            // A-22：返回时不重取（数据还在 threadVms 里）；新打开（新的返回栈条目）照旧从头取
+            var threadVisited by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(tid) {
+                if (tid > 0L) {
+                    if (threadVisited) tvm.ensureStarted(tid, fid) else tvm.start(tid, fid)
+                    threadVisited = true
+                }
+            }
             // N1/A2-4：帖打开即记录本地阅读历史（标题随 opState Data 后补记/更新）
             LaunchedEffect(opState) {
                 val op = (opState as? UiState.Data<*>)?.value as? ThreadRepository.ThreadOP
@@ -878,6 +949,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 onTogglePoster = { tvm.togglePoster(tid) },
                 onLoadMore = { tvm.loadMore(tid) },
                 onRetryFloors = { tvm.retryFloors(tid) },
+                onRetryOp = { tvm.start(tid, fid) },
                 onBack = { navController.popBackStack() },
                 isLoggedIn = mutToken.isNotBlank(),
                 applaudStates = applaudStates,
@@ -905,12 +977,19 @@ onReplyToQuote = { pid -> openReply(pid) },
                 // A-2（AD02）：点楼主 / 楼层作者进资料页（Android 的资料页不用返回密文昵称的那个接口）
                 onOpenUser = { uid -> if (uid > 0) navController.navigate("user/$uid") },
             )
-            // Q1：深链 pid 首次进入——楼层首页到达后触发一次定位
-            LaunchedEffect(opState, floorsState) {
-                if (!deepPidConsumed && deepPid != null && floorsState is UiState.Data<*>) {
-                    deepPidConsumed = true
-                    tvm.jumpTo(tid, targetPid = deepPid)
-                }
+            // Q1 / A-20：这条定位请求绑在本栈项上、本栈项还没处理过——楼层到了就定位一次。
+            // 帖子已在栈顶时再来一条深链，栈项对象被就地换掉、这段内容销毁重建：请求是新的序号，照常定位；
+            // 进作者页再返回：序号处理过，不重放
+            val locateReq = state.threadLocate.current
+            LaunchedEffect(locateReq, floorsState, tid, entry.id) {
+                // 读实时值：这次组合时捕获的 floorsState 可能是上一个栈项留下的旧数据态（start 复位发生在效果里）
+                val fs = tvm.floorsState
+                if (fs !is UiState.Data<*>) return@LaunchedEffect
+                val req = locateReq ?: return@LaunchedEffect
+                if (!io.github.deserthouse.sdgun.core.navigation.ThreadLocateRequests.shouldLocate(
+                        req, tid, entry.id, handledLocateSeq)) return@LaunchedEffect
+                handledLocateSeq = req.seq
+                tvm.jumpTo(tid, targetPid = req.pid)
             }
             if (collectVerifyDialog) {
                 androidx.compose.material3.AlertDialog(

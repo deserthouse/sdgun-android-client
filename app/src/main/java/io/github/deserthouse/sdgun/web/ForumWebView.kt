@@ -68,6 +68,9 @@ class WebState {
     var nativeRouteTick by mutableIntStateOf(0)
         internal set
 
+    /** A-20：带楼层的帖子深链 / 站内帖子链接——每条一个新序号，绑到落到的栈项，只定位一次 */
+    val threadLocate = io.github.deserthouse.sdgun.core.navigation.ThreadLocateRequests()
+
     /** 图片查看器（AF-03）：null=关闭；非 null=全屏查看器展示该图组 */
     var gallery by mutableStateOf<GalleryData?>(null)
 

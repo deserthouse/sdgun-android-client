@@ -37,6 +37,38 @@ fun normalizeImageUrl(raw: String?): String? {
     return resolveSecureImageUrl(full)
 }
 
+/**
+ * 安全配置里按明文放行的主机（`app/src/main/res/xml/network_security_config.xml`；JVM 测试核对两处一致）。
+ * 跳转的下一站如果还是明文，只对这些主机照常跟。
+ */
+val CLEARTEXT_PERMITTED_HOSTS = listOf("picapp.sdgun.net", "sdgun.ymgames.com.cn")
+
+/** 图片连接最多跟几次跳转（与 HttpURLConnection 的内置上限相同） */
+const val MAX_IMAGE_REDIRECTS = 20
+
+/**
+ * 跳转的下一站（纯函数，JVM 可测）。[location] 是 Location 响应头（可以是相对地址），按 [base] 补全。
+ * 明文地址先按 [resolveSecureImageUrl] 升级：站点把一部分缩略图地址 302 到
+ * `http://bbs.sdgun.com.cn/./data/attachment/image/…`，应用禁止明文，跟过去就被自己拦掉；
+ * 而同一个地址走 https 是 200、字节相同（2026-12-03 实测「最新」前两页 40 张封面里 3 张如此，它们一直是留白框）。
+ * 升级后仍是明文：主机在 [CLEARTEXT_PERMITTED_HOSTS] 里就照常跟，否则返回 null（跟过去也取不到）。
+ */
+fun resolveRedirectUrl(base: String, location: String?): String? {
+    if (location.isNullOrBlank()) return null
+    val resolved = java.net.URL(java.net.URL(base), location.trim()).toString()
+    // 去掉路径里的「./」；地址里有 URI 装不下的字符就按原样用
+    val absolute = try {
+        java.net.URI(resolved).normalize().toString()
+    } catch (e: java.net.URISyntaxException) {
+        resolved
+    }
+    val next = resolveSecureImageUrl(absolute)
+    if (next.startsWith("https://", ignoreCase = true)) return next
+    val host = HTTP_PREFIX.find(next)?.groupValues?.get(1)?.substringBefore(':')?.lowercase() ?: return null
+    // 安全配置里这两个主机都是 includeSubdomains="false"：只认主机本身
+    return next.takeIf { host in CLEARTEXT_PERMITTED_HOSTS }
+}
+
 private const val UCENTER_AVATAR = "https://bbs.sdgun.com.cn/uc_server/avatar.php?uid=%d&size=middle"
 
 /**

@@ -57,15 +57,34 @@ class ThreadViewModel(
     var floorTotal = 1
         private set
     private val gen = AtomicInteger(0)
+    /** 主楼请求自己的代际（2026-12-03 上机抓到）：restartFloors / jumpScan 换楼层代际时，在途的主楼结果不能跟着作废——
+     *  作废了没人再给 opState 赋值，页面一直转圈。只有 start 换主楼代际 */
+    private val opGen = AtomicInteger(0)
     private val paging = AtomicBoolean(false)
     private var floorsJob: Job? = null
     private var opJob: Job? = null
 
+    /** A-22：取到过（或正在取）就不再重取——从作者页、图集、引用帖返回时原样接上 */
+    private var started = false
+
+    /** 返回帖子时用：已经在手里就什么都不做；主楼没取到才重取 */
+    fun ensureStarted(tid: Long, fid: Long) {
+        if (!started || opState is UiState.RetryableError) start(tid, fid)
+    }
+
     /** 进入帖子（或换帖）：全量复位+新代际 */
     fun start(tid: Long, fid: Long) {
+        started = true
         val g = gen.incrementAndGet()
+        val og = opGen.incrementAndGet()
         opJob?.cancel(); floorsJob?.cancel()
         paging.set(false)
+        // A-22：这个 ViewModel 会被下一次打开同一帖时复用（threadVms 持有），上一次的倒序 / 只看楼主、跳楼状态不能带过来
+        descending = false
+        posterOnly = false
+        jumpJob?.cancel()
+        jumpState = JumpState.Idle
+        pendingLocate = null
         opState = UiState.InitialLoading
         floorsState = UiState.InitialLoading
         floors.clear()
@@ -74,7 +93,7 @@ class ThreadViewModel(
         footer = Footer.Loading
         opJob = scope.launch {
             val op = fetchOp(tid, fid)
-            if (gen.get() != g) return@launch
+            if (opGen.get() != og) return@launch
             opState = if (op == null) {
                 UiState.RetryableError("主楼加载失败")
             } else {

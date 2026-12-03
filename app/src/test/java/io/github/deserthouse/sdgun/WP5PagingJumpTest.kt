@@ -126,4 +126,26 @@ class WP5PagingJumpTest {
         await(vm) { vm.floorPage == 3 }
         assertTrue("p3==3 → End", vm.footer is ThreadViewModel.Footer.End)
     }
+
+    /**
+     * R5（2026-12-03 上机抓到，av19 F3 加「不带楼层再进同一帖」那一步）：主楼还在途时楼层代际被换掉
+     * （换排序 / 跳楼扫描 → restartFloors），旧实现把在途的主楼结果一并作废，opState 停在 InitialLoading，
+     * 页面一直转圈、没有失败页也没有重试。
+     */
+    @Test
+    fun `R5 主楼在途时楼层被重启 主楼取到后仍进数据态`() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val vm = ThreadViewModel(
+            CoroutineScope(Dispatchers.Unconfined),
+            fetchOp = { t, _ -> gate.await(); op(t) },
+            fetchFloors = { _, p, _, _ -> page(p, 3) },
+            jumpPollMs = 1,
+        )
+        vm.start(1, 0)
+        assertTrue(vm.opState is UiState.InitialLoading)
+        vm.toggleOrder(1)  // 换排序 = restartFloors：只该换楼层代际
+        gate.complete(Unit)
+        await(vm) { vm.opState !is UiState.InitialLoading }
+        assertTrue("主楼取到了就要进数据态，不能停在转圈（实际=${vm.opState}）", vm.opState is UiState.Data<*>)
+    }
 }

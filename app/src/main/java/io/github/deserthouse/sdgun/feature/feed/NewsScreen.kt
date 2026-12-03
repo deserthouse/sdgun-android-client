@@ -1,6 +1,7 @@
 package io.github.deserthouse.sdgun.feature.feed
 import android.graphics.Bitmap
 import io.github.deserthouse.sdgun.feature.media.GalleryBitmapLoader
+import io.github.deserthouse.sdgun.data.repository.ChannelPage
 import io.github.deserthouse.sdgun.data.repository.NewsItem
 import io.github.deserthouse.sdgun.data.repository.NewsRepository
 import androidx.compose.foundation.Image
@@ -84,15 +85,16 @@ fun NewsScreen(
         firstError = false
         stale = false
         scope.launch {
-            val fetched = NewsRepository.fetchPage(1, 1)
+            val result = NewsRepository.fetchPage(1, 1)
             firstLoading = false
-            if (fetched == null) {
+            // A-18：只有拿到这一页才算成功；业务失败、返回内容异常都按失败处理，不再当成空页
+            if (result !is ChannelPage.Ok) {
                 if (items.isEmpty()) firstError = true else stale = true
             } else {
-                val (merged, _) = NewsRepository.mergeById(items, fetched)
+                val (merged, _) = NewsRepository.mergeById(items, result.items)
                 items = merged
                 NewsRepository.putCache(1, merged)
-                if (fetched.isEmpty()) endReached = true
+                if (result.items.isEmpty()) endReached = true
             }
         }
     }
@@ -109,13 +111,13 @@ fun NewsScreen(
         pageError = false
         val page = nextPage
         scope.launch {
-            val fetched = NewsRepository.fetchPage(1, page)
+            val result = NewsRepository.fetchPage(1, page)
             loadingMore = false
             when {
-                fetched == null -> pageError = true
-                fetched.isEmpty() -> endReached = true
+                result !is ChannelPage.Ok -> pageError = true
+                result.items.isEmpty() -> endReached = true
                 else -> {
-                    val (merged, added) = NewsRepository.mergeById(items, fetched)
+                    val (merged, added) = NewsRepository.mergeById(items, result.items)
                     if (added) {
                         items = merged
                         nextPage = page + 1

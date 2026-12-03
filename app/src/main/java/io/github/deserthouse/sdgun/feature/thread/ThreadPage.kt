@@ -82,6 +82,8 @@ fun ThreadPage(
     onTogglePoster: () -> Unit,
     onLoadMore: () -> Unit,
     onRetryFloors: () -> Unit,
+    /** 主楼取不到时的「重试」（A-21 同类，2026-12-03 一键套件里碰到：原来只有「返回」，得退出去重新进） */
+    onRetryOp: () -> Unit = {},
     /** Q1 跳楼：输入楼层号直达（VM 统一裁决：已加载即时定位/未加载跨页扫描） */
     jumpState: ThreadViewModel.JumpState = ThreadViewModel.JumpState.Idle,
     onJumpToFloor: (Int) -> Unit = {},
@@ -207,6 +209,7 @@ fun ThreadPage(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(opState.error, style = MaterialTheme.typography.bodyLarge)
+                TextButton(onClick = onRetryOp) { Text("重试") }
                 TextButton(onClick = onBack) { Text("返回") }
             }
 

@@ -162,25 +162,64 @@ class BoardFilterTest {
             (st as UiState.Stale<BoardListRepository.PageResult>).stale.rows.size)
     }
 
+    // A-18 / A-21：追加失败不再把整个列表改成旧数据态——行、状态、页码都不动，只记下原因；重试取的还是那一页
     @org.junit.Test
-    fun `Stale 态 loadMore 可按原意图重试下一页`() = kotlinx.coroutines.runBlocking {
+    fun `追加失败保住行和游标 重试仍取第 2 页`() = kotlinx.coroutines.runBlocking {
         var p2Fails = true
+        val calls = mutableListOf<Int>()
         val vm = BoardViewModel(
             this,
             fetchPage = { _, page, _, _ ->
+                calls.add(page)
                 if (page == 2 && p2Fails) null else rowPage(page, listOf((page * 10).toLong()))
             },
             fetchMeta = { null },
         )
         vm.start(1)
         kotlinx.coroutines.delay(150)
-        vm.loadMore(1)  // p2 失败 → Stale(1 行)
+        vm.loadMore(1)  // p2 失败
         kotlinx.coroutines.delay(150)
-        org.junit.Assert.assertTrue(vm.listState is UiState.Stale<*>)
+        org.junit.Assert.assertTrue(vm.listState is UiState.Data<*>)
+        org.junit.Assert.assertEquals(listOf(10L), (vm.listState as UiState.Data<BoardListRepository.PageResult>).value.rows.map { it.tid })
+        org.junit.Assert.assertNotNull("要给出失败原因", vm.appendError)
+        org.junit.Assert.assertFalse("在途标志落下", vm.paging)
         p2Fails = false
-        vm.loadMore(1)  // Stale 态重试（旧 !is Data 门=此击被吞，审查实锤）
+        vm.loadMore(1)  // 重试
         kotlinx.coroutines.delay(150)
         val st = vm.listState as UiState.Data<BoardListRepository.PageResult>
         org.junit.Assert.assertEquals("p1+p2 合并", listOf(10L, 20L), st.value.rows.map { it.tid })
+        org.junit.Assert.assertNull(vm.appendError)
+        org.junit.Assert.assertEquals(listOf(1, 2, 2), calls)
+    }
+
+    // A-22：返回板块页时数据还在，不重取
+    @org.junit.Test
+    fun `ensureStarted 取到过就不再重取 没取到才重取`() = kotlinx.coroutines.runBlocking {
+        var calls = 0
+        var fail = true
+        val vm = BoardViewModel(
+            this,
+            fetchPage = { _, page, _, _ ->
+                calls++
+                if (fail) null else rowPage(page, listOf((page * 10).toLong(), (page * 10 + 1).toLong()))
+            },
+            fetchMeta = { null },
+        )
+        vm.ensureStarted(1)                 // 第一次：没取到
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertTrue(vm.listState is UiState.RetryableError)
+        fail = false
+        vm.ensureStarted(1)                 // 上次没取到：重取
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals(2, calls)
+        vm.loadMore(1)
+        kotlinx.coroutines.delay(150)
+        val rows = (vm.listState as UiState.Data<BoardListRepository.PageResult>).value.rows.map { it.tid }
+        org.junit.Assert.assertEquals(4, rows.size)
+        org.junit.Assert.assertEquals("start×2 + loadMore", 3, calls)
+        vm.ensureStarted(1)                 // 已经在手里：什么都不做（从帖子 / 作者页返回）
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals(3, calls)
+        org.junit.Assert.assertEquals(rows, (vm.listState as UiState.Data<BoardListRepository.PageResult>).value.rows.map { it.tid })
     }
 }

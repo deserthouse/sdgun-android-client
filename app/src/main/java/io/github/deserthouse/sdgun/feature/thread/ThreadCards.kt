@@ -195,9 +195,8 @@ fun PostImage(url: String, onClick: () -> Unit) {
         if (bitmap != null) return@LaunchedEffect          // 缓存里有：不重新取
         val (decoded, reason) = withContext(Dispatchers.IO) {
             try {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 10000
-                conn.readTimeout = 15000
+                // 跳转自己跟（站点会把一部分 https 图片地址 302 到明文，内置的跟法会被应用自己拦掉；见 SdImages.openImageConnection）
+                val conn = io.github.deserthouse.sdgun.core.image.SdImages.openImageConnection(url, 10000, 15000, null)
                 try {
                     val code = conn.responseCode
                     if (code >= 400) {

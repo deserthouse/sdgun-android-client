@@ -34,6 +34,33 @@ data class NewsItem(
 )
 
 /**
+ * 一页频道内容的结果（A-18，Codex 2026-12-01 审查 AND-01）。只有 [Ok] 算拿到了这一页——空表是合法的末页，
+ * 是分页的终点；其余三种都是失败，调用方必须保住已有内容和翻页游标，不能显示成「暂无内容」。
+ * 2026-12-03 实测接口：翻过末页回 `{"success":true,"code":100,"list":[]}`；
+ * 业务失败回 `{"success":false,"code":0,"msg":"cat_id不可为空"}`（没有 list 字段）。
+ */
+sealed interface ChannelPage {
+    data class Ok(val items: List<NewsItem>) : ChannelPage
+
+    /** 请求没拿到回应：断网、超时、HTTP 错误 */
+    data object Transport : ChannelPage
+
+    /** 服务端明确回了失败（success:false） */
+    data class Business(val code: Int, val message: String) : ChannelPage
+
+    /** 拿到了回应，但不是这个接口该给的形状：HTML 错误页、缺 list、不是 JSON，或整页没有一条可用条目 */
+    data object Malformed : ChannelPage
+}
+
+/** 这一种失败在界面上叫什么（给横幅和错误页用） */
+fun ChannelPage.failureLabel(): String = when (this) {
+    is ChannelPage.Ok -> ""
+    ChannelPage.Transport -> "网络未连接"
+    is ChannelPage.Business -> "服务器暂时无法提供内容"
+    ChannelPage.Malformed -> "返回内容异常"
+}
+
+/**
  * mag1 资讯流只读客户端（游客面，无凭据；legal_boundary 10-09 定性 + 10-15 复测可用）。
  * 分页：p= 递增；该端点不返回 total_page——以返回空列表为终点（每页条数固定拉 20）。
  */
@@ -64,28 +91,103 @@ object NewsRepository {
     /**
      * AV-02：网络必须在 IO 线程（主线程联网抛 NetworkOnMainThreadException，
      * 曾被 runCatching 吞成 null 后文案甩锅"服务器波动"）。
-     * 返回 null=请求失败（调用方保留旧内容）；空列表=成功但无数据（真分页终点）。
-     */
-    /**
-     * 测试注入点：JVM 测试用它模拟失败/空页语义。
+     * 结果见 [ChannelPage]：失败是失败、合法空页是空页，两者不再折叠（A-18）。
+     * 一次请求多页时（生产只用单页）只要有一页拿到就按拿到返回，失败的页丢弃；全失败才回失败。
+     *
+     * 测试注入点 [fetchOverride]：JVM 测试用它模拟失败/空页语义，整条链路都由它接管（请求不再经过 [fetchNews]）。
      * 真机链路无法可靠注入失败——HttpURLConnection 对代理失败会自动 failover 直连，
      * "死代理"在直连通的环境里等于没死（2026-10-21 AVD 实测）。
      */
     internal var fetchOverride: ((String) -> String?)? = null
 
-    suspend fun fetchPage(catId: Int, page: Int, pageCount: Int = 1): List<NewsItem>? =
+    suspend fun fetchPage(catId: Int, page: Int, pageCount: Int = 1): ChannelPage =
         withContext(Dispatchers.IO) {
-            var anySuccess = false
+            var failure: ChannelPage? = null
             val out = ArrayList<NewsItem>()
+            var ok = false
+            val injected = fetchOverride != null
             for (url in pageUrls(catId, page, pageCount)) {
-                val body = (fetchOverride ?: ::fetchNews)(url) ?: continue
-                anySuccess = true
-                out.addAll(parseNewsList(body))
+                val body = (fetchOverride ?: ::fetchNews)(url)
+                val parsed = if (body == null) ChannelPage.Transport else parseChannelPage(body)
+                if (parsed is ChannelPage.Ok) {
+                    ok = true
+                    out.addAll(parsed.items)
+                } else if (failure == null) {
+                    failure = parsed
+                }
+                if (!injected && parsed !is ChannelPage.Ok) {
+                    log("page $url -> ${parsed::class.simpleName}")
+                }
             }
-            if (anySuccess) out else null
+            if (ok) ChannelPage.Ok(out) else failure ?: ChannelPage.Transport
         }
 
-    private fun fetchNews(url: String): String? = runCatching {
+    // ── debug 构建的故障注入（广播接收器只在 debug 构建注册，见 MainActivity；这段逻辑本身 JVM 可测）──
+    /** 接下来 [count] 次请求回成什么：transport（没回应）/ business（success:false）/ malformed（HTML 错误页） */
+    class Fault(val kind: String, var count: Int)
+
+    @Volatile
+    internal var fault: Fault? = null
+
+    /**
+     * 上机脚本验证失败态用：`am broadcast -a io.github.deserthouse.sdgun.FAULT --es kind business --ei count 2`。
+     * 写完落盘：脚本总是先注入、再冷启应用，新进程起来时由 [restoreFault] 装回来。
+     */
+    fun setFault(kind: String?, count: Int) {
+        fault = if (kind == null || kind == "off" || count <= 0) null else Fault(kind, count)
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.NEWS,
+            fault?.let { "${it.kind} ${it.count}" },
+        )
+    }
+
+    /** 进程起来时取回落盘的故障（只在 debug 构建调用，见 MainActivity） */
+    fun restoreFault() {
+        if (fault != null) return
+        val parts = io.github.deserthouse.sdgun.core.model.DebugFaultStore.take(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.NEWS,
+        )?.split(' ') ?: return
+        val count = parts.getOrNull(1)?.toIntOrNull() ?: return
+        fault = Fault(parts[0], count)
+    }
+
+    /** 日志出口（JVM 测试换掉：android.util.Log 在 JVM 里不可用） */
+    internal var log: (String) -> Unit = { android.util.Log.d("SDGNews", it) }
+
+    private sealed interface FaultOutcome {
+        /** 没有故障，或者已经用完 */
+        data object Miss : FaultOutcome
+
+        /** 命中：这次请求回成 [body]；null=当成没回应。必须和 Miss 分开写——
+         *  写成 `takeFault() ?: 真请求` 的话，「没回应」这个故障会直接落到真请求上（2026-12-03 av19 首轮抓到） */
+        data class Hit(val body: String?) : FaultOutcome
+    }
+
+    private fun takeFault(): FaultOutcome {
+        val f = fault ?: return FaultOutcome.Miss
+        if (f.count <= 0) {
+            fault = null
+            return FaultOutcome.Miss
+        }
+        f.count--
+        // 这份故障已经在活着的进程里用上了，落盘的那份只留给「注入后冷启」的情况，用掉就删
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.NEWS, null,
+        )
+        log("fault ${f.kind}, ${f.count} more")
+        return FaultOutcome.Hit(
+            when (f.kind) {
+                "transport" -> null
+                "malformed" -> "<html>upstream error</html>"
+                else -> """{"success":false,"code":502,"msg":"temporarily unavailable"}"""
+            },
+        )
+    }
+
+    private fun fetchNews(url: String): String? {
+        val hit = takeFault()
+        if (hit is FaultOutcome.Hit) return hit.body
+        return runCatching {
         val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
         conn.connectTimeout = 12000
         conn.readTimeout = 15000
@@ -96,8 +198,9 @@ object NewsRepository {
         conn.setRequestProperty("Accept", "application/json")
         conn.inputStream.use { it.bufferedReader().readText() }
     }.onFailure {
-        android.util.Log.d("SDGNews", "fetch fail ${it.javaClass.simpleName}: ${it.message}")
+        log("fetch fail ${it.javaClass.simpleName}: ${it.message}")
     }.getOrNull()
+    }
 
     /** 纯函数：按 id 去重合并（旧在前）；返回合并结果与是否有新增 */
     fun mergeById(old: List<NewsItem>, fresh: List<NewsItem>): Pair<List<NewsItem>, Boolean> {
@@ -108,20 +211,29 @@ object NewsRepository {
         return merged.values.toList() to added
     }
 
-    /** 纯函数：解析资讯列表；fail-closed 空列表。[catName] 是频道名（响应顶层的 cat_name），条目自己没带板块名时用它 */
-    fun parseNewsList(json: String): List<NewsItem> {
-        if (json.isBlank()) return emptyList()
-        return runCatching {
-            val obj = JSONObject(json)
-            if (!obj.optBoolean("success", false)) return emptyList()
-            val arr = obj.optJSONArray("list") ?: return emptyList()
-            val catName = obj.optString("cat_name").trim()
-            val out = ArrayList<NewsItem>()
-            for (i in 0 until arr.length()) {
-                parseItem(arr.optJSONObject(i) ?: continue, catName)?.let { out.add(it) }
-            }
-            out
-        }.getOrDefault(emptyList())
+    /**
+     * 纯函数：一页响应 → [ChannelPage]。失败不折叠成空表（旧实现把业务失败、缺 list、非 JSON 都回成空表，
+     * 聚焦页据此显示「暂无内容」、把翻页当成到了末页——A-18）。[catName] 是频道名（响应顶层的 cat_name），
+     * 条目自己没带板块名时用它。
+     */
+    fun parseChannelPage(json: String): ChannelPage {
+        val obj = try {
+            JSONObject(json)
+        } catch (e: Exception) {
+            return ChannelPage.Malformed
+        }
+        if (!obj.optBoolean("success", false)) {
+            return ChannelPage.Business(obj.optInt("code", 0), obj.optString("msg").trim())
+        }
+        val arr = obj.optJSONArray("list") ?: return ChannelPage.Malformed
+        val catName = obj.optString("cat_name").trim()
+        val out = ArrayList<NewsItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: return ChannelPage.Malformed
+            parseItem(o, catName)?.let { out.add(it) }
+        }
+        // 服务端说这一页有内容、却一条都解析不出来：按「返回内容异常」处理，不冒充「暂无内容」
+        return if (arr.length() > 0 && out.isEmpty()) ChannelPage.Malformed else ChannelPage.Ok(out)
     }
 
     /**

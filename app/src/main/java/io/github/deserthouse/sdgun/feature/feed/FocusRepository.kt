@@ -1,6 +1,6 @@
 package io.github.deserthouse.sdgun.feature.feed
 
-import io.github.deserthouse.sdgun.data.repository.NewsItem
+import io.github.deserthouse.sdgun.data.repository.ChannelPage
 import io.github.deserthouse.sdgun.data.repository.NewsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,11 +24,11 @@ enum class FocusChannel(val catId: Int, val label: String) {
 
 /**
  * 聚焦页 Repository：频道内容流的单一事实源。
- * 分页/失败语义沿用 NewsRepository（total_page 权威、失败保留旧数据）。
+ * 失败与合法空页沿 NewsRepository 的 [ChannelPage] 分开（A-18）。
  */
 class FocusRepository {
 
-    suspend fun loadChannel(catId: Int, page: Int): List<NewsItem>? =
+    suspend fun loadChannel(catId: Int, page: Int): ChannelPage =
         withContext(Dispatchers.IO) {
             NewsRepository.fetchPage(catId, page)
         }

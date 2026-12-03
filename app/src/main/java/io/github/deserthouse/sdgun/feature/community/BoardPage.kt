@@ -55,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.BoardListRepository
 
@@ -80,6 +81,10 @@ fun BoardPage(
     onPostThread: (() -> Unit)? = null,
     /** A0-6：点行里的头像或作者名，进这位作者的资料页 */
     onOpenAuthor: (Long) -> Unit = {},
+    /** A-21：首屏没取到时的「重试」 */
+    onRetry: (() -> Unit)? = null,
+    /** A-21：上一次追加失败的原因；有值时列表尾部出「重试」行，自动预取停住 */
+    appendError: String? = null,
     modifier: Modifier = Modifier,
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
@@ -89,9 +94,9 @@ fun BoardPage(
     val listState = rememberLazyListState()
     // A-8（账本 AD09）：发帖按钮一直压在右下角那一行上（缩略图和大半行元数据），大字号下更明显。
     // 改成往下翻时收起、往回翻时回来（M3 对加长浮动按钮的做法）；列表底部的 120 dp 留白照旧，
-    // 最后一行总能滚到按钮之外
+    // 最后一行总能滚到按钮之外。A-22：收起状态随返回栈保存——列表位置保住了，按钮的状态也要对得上
     val fabGuard = remember { FabScrollGuard() }
-    var fabHidden by remember { mutableStateOf(false) }
+    var fabHidden by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(listState) {
         snapshotFlow {
             Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
@@ -169,6 +174,10 @@ fun BoardPage(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(state.error, style = MaterialTheme.typography.bodyLarge)
+                    // A-21：断网冷进时这里原来只有一句话（Codex 2026-12-01 实测），出了这个页再没有别的出路
+                    if (onRetry != null) {
+                        TextButton(onClick = onRetry) { Text("重试") }
+                    }
                 }
 
                 is UiState.AuthRequired -> Column(
@@ -179,23 +188,32 @@ fun BoardPage(
                     Text("该板块需要登录后查看", style = MaterialTheme.typography.bodyLarge)
                 }
 
-                is UiState.Stale<*> -> {
-                    val pr = state.stale as? BoardListRepository.PageResult
-                    if (pr != null) {
-                        BoardRowsList(pr, onOpenThread, onLoadMore, listState, onOpenAuthor, staleError = state.error)
-                    }
-                }
-
-                is UiState.Data<*>, is UiState.Refreshing<*> -> {
+                // A-21：旧数据态和正常态走同一个分支——刷新失败后也能下拉；横幅带「重试」
+                is UiState.Stale<*>, is UiState.Data<*>, is UiState.Refreshing<*> -> {
                     @Suppress("UNCHECKED_CAST")
-                    val pr = (state as? UiState.Data<BoardListRepository.PageResult>)?.value
-                        ?: (state as? UiState.Refreshing<BoardListRepository.PageResult>)?.stale
-                    if (pr != null) {
+                    val pr = when (state) {
+                        is UiState.Data<*> -> state.value as BoardListRepository.PageResult
+                        is UiState.Refreshing<*> -> state.stale as BoardListRepository.PageResult
+                        else -> (state as UiState.Stale<*>).stale as BoardListRepository.PageResult
+                    }
+                    // 刷新失败的横幅浮在列表上方，不做列表的第 0 项（原因见 RetryBanner）
+                    val staleMessage = (state as? UiState.Stale<*>)?.error
+                    Box {
                         io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },
                         ) {
-                            BoardRowsList(pr, onOpenThread, onLoadMore, listState, onOpenAuthor, isLoadingMore = isLoadingMore)
+                            BoardRowsList(
+                                pr, onOpenThread, onLoadMore, listState, onOpenAuthor,
+                                isLoadingMore = isLoadingMore,
+                                appendError = appendError,
+                            )
+                        }
+                        if (staleMessage != null) {
+                            io.github.deserthouse.sdgun.core.designsystem.RetryBanner(
+                                staleMessage, onRetry = { onRefresh?.invoke() },
+                                modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
+                            )
                         }
                     }
                 }
@@ -259,13 +277,15 @@ private fun BoardRowsList(
     onLoadMore: (() -> Unit)?,
     listState: LazyListState,
     onOpenAuthor: (Long) -> Unit = {},
-    staleError: String? = null,
     isLoadingMore: Boolean = false,
+    appendError: String? = null,
 ) {
+    val morePages = onLoadMore != null && pr.page < pr.totalPages
     io.github.deserthouse.sdgun.core.designsystem.InfiniteScrollHandler(
         listState = listState,
         isLoadingMore = isLoadingMore,
-        hasMore = onLoadMore != null && pr.page < pr.totalPages,
+        // A-21：追加失败后自动预取停住，失败的页只由用户点「重试」再取
+        hasMore = morePages && appendError == null,
         onLoadMore = { onLoadMore?.invoke() },
     )
     LazyColumn(
@@ -275,25 +295,19 @@ private fun BoardRowsList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             top = 6.dp, bottom = 120.dp),
     ) {
-        if (staleError != null) {
-            item(key = "stale") {
-                Text(
-                    staleError,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-        }
         items(pr.rows, key = { it.tid }) { row ->
             ThreadRowItem(row, onOpenAuthor) { onOpenThread(row.tid, row.title) }
         }
-        if (onLoadMore != null && pr.page < pr.totalPages) {
+        if (appendError != null) {
+            item(key = "append_error") {
+                io.github.deserthouse.sdgun.core.designsystem.RetryBanner(appendError, onRetry = { onLoadMore?.invoke() })
+            }
+        } else if (morePages) {
             item(key = "load_more") {
                 TextButton(
                     onClick = onLoadMore,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                ) { Text("加载更多") }
+                ) { Text(if (isLoadingMore) "加载中…" else "加载更多") }
             }
         }
     }

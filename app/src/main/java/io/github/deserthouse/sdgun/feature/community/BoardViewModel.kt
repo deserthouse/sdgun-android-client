@@ -39,11 +39,28 @@ class BoardViewModel(
     /** R0-3（A31-S02）：分页在途改 Compose 状态（UI 响应式；原 AtomicBoolean 不触发重组） */
     var paging by androidx.compose.runtime.mutableStateOf(false)
         private set
+
+    /**
+     * 上一次追加失败的原因；null=没有。追加失败不改变 [listState]，行和滚动位置都不动，
+     * 界面尾部出「重试」行——再点一次取的还是同一页（游标没推进）。
+     */
+    var appendError by androidx.compose.runtime.mutableStateOf<String?>(null)
+        private set
+
+    /** A-22：取到过（或正在取）就不再重取——从帖子 / 作者页返回时原样接上 */
+    private var started = false
     private var job: Job? = null
 
+    /** 已经在手里就什么都不做（返回时用）；上一次没取到才重取 */
+    fun ensureStarted(fid: Long) {
+        if (!started || listState is UiState.RetryableError) start(fid)
+    }
+
     fun start(fid: Long) {
+        started = true
         order = ""; typeId = ""
         meta = null
+        appendError = null
         val g = gen.incrementAndGet()
         job?.cancel()
         paging = false
@@ -64,6 +81,7 @@ class BoardViewModel(
     fun setFilter(fid: Long, newOrder: String, newTypeId: String) {
         if (newOrder == order && newTypeId == typeId) return
         order = newOrder; typeId = newTypeId
+        appendError = null
         val g = gen.incrementAndGet()
         job?.cancel()
         paging = false
@@ -84,6 +102,7 @@ class BoardViewModel(
         val g = gen.incrementAndGet()
         job?.cancel()
         paging = false
+        appendError = null
         val oldRows = rows.toList()
         val oldPage = page
         val oldTotal = totalPages
@@ -112,7 +131,7 @@ class BoardViewModel(
     }
 
     fun loadMore(fid: Long) {
-        // R0-2（A31-S01）：Stale（刷新/分页失败保旧）态允许按原意图重试下一页——
+        // R0-2（A31-S01）：刷新失败保旧的 Stale 态也允许取下一页——
         // 旧 !is Data 门把失败后的列表锁死成"只能离页重进"（审查实锤）
         if (paging ||
             (listState !is UiState.Data<*> && listState !is UiState.Stale<*>)
@@ -126,20 +145,28 @@ class BoardViewModel(
             paging = false
             if (gen.get() != g) return@launch
             when {
-                pr == null -> listState = UiState.Stale(
-                    BoardListRepository.PageResult(rows.toList(), page, totalPages),
-                    "下一页加载失败，可重试",
-                )
+                pr == null -> {
+                    // 失败：行、状态、页码都不动，只记下原因；重试取的还是这一页
+                    appendError = "加载下一页失败，可重试"
+                }
                 pr.rows.isEmpty() -> {  // 空尾页原子收尾
                     totalPages = page
+                    appendError = null
                     listState = UiState.Data(BoardListRepository.PageResult(rows.toList(), page, totalPages))
                 }
                 else -> {
                     page = pr.page
                     totalPages = pr.totalPages
+                    appendError = null
                     val merged = (rows.toList() + pr.rows).distinctBy { it.tid }
                     rows.clear(); rows.addAll(merged)
-                    listState = UiState.Data(BoardListRepository.PageResult(merged, page, totalPages))
+                    // 状态种类不变：一次成功的追加不该抹掉「刷新失败」的横幅
+                    val cur = listState
+                    listState = if (cur is UiState.Stale<*>) {
+                        UiState.Stale(BoardListRepository.PageResult(merged, page, totalPages), cur.error)
+                    } else {
+                        UiState.Data(BoardListRepository.PageResult(merged, page, totalPages))
+                    }
                 }
             }
         }

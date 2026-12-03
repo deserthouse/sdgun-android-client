@@ -56,13 +56,14 @@ class NewsPagingTest {
 
     // ---- fetchPage 失败/空页语义（经 fetchOverride 注入；真机链路无法可靠注入失败，
     // ---- HttpURLConnection 对代理失败会 failover 直连——见 Repository 注释）----
+    // A-18 起结果带种类（ChannelPage）：失败是失败、合法空页是空页
 
     @Test
-    fun `all pages failed means null not empty`() {
+    fun `all pages failed means transport failure not empty`() {
         NewsRepository.fetchOverride = { null }
         try {
             kotlinx.coroutines.runBlocking {
-                assertEquals(null, NewsRepository.fetchPage(1, 1))
+                assertEquals(io.github.deserthouse.sdgun.data.repository.ChannelPage.Transport, NewsRepository.fetchPage(1, 1))
             }
         } finally {
             NewsRepository.fetchOverride = null
@@ -70,12 +71,14 @@ class NewsPagingTest {
     }
 
     @Test
-    fun `success with zero rows is empty list - the only true end`() {
+    fun `success with zero rows is an empty Ok page - the only true end`() {
         NewsRepository.fetchOverride = { """{"success":true,"list":[]}""" }
         try {
             kotlinx.coroutines.runBlocking {
-                val r = NewsRepository.fetchPage(1, 1)
-                assertEquals(emptyList<NewsItem>(), r)
+                assertEquals(
+                    io.github.deserthouse.sdgun.data.repository.ChannelPage.Ok(emptyList<NewsItem>()),
+                    NewsRepository.fetchPage(1, 1),
+                )
             }
         } finally {
             NewsRepository.fetchOverride = null
@@ -89,8 +92,8 @@ class NewsPagingTest {
             """{"success":true,"list":[{"id":9,"title":"n","link":"https://x/9"}]}""" }
         try {
             kotlinx.coroutines.runBlocking {
-                val r = NewsRepository.fetchPage(1, 1, 2)
-                assertEquals(1, r?.size)
+                val r = NewsRepository.fetchPage(1, 1, 2) as io.github.deserthouse.sdgun.data.repository.ChannelPage.Ok
+                assertEquals(1, r.items.size)
             }
         } finally {
             NewsRepository.fetchOverride = null
