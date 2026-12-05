@@ -95,6 +95,27 @@ object BoardRepository {
         }
     }
 
+    /**
+     * A-12：发帖要的 circle_id——板块树里这个 fid 对应节点的 id（与 fid 是两套编号：实测「卫星区」fid=153、id=162，
+     * 节点的 link 里就写着 `fid=153&circleId=162`；官方客户端把节点的 id 传给发帖页）。树里没有这个板块 = null。
+     */
+    fun circleIdFor(groups: List<Group>, fid: Long): Long? {
+        if (fid <= 0) return null
+        return groups.asSequence().flatMap { it.boards.asSequence() }.firstOrNull { it.fid == fid }?.circleId
+    }
+
+    private const val TREE_CACHE_MS = 10 * 60_000L
+    @Volatile
+    private var treeCache: Pair<List<Group>, Long>? = null
+
+    /** 带缓存的取树（游客可用）：十分钟内重复要同一棵树不再请求。取不到返回缓存或空表 */
+    suspend fun fetchTreeCached(now: () -> Long = { System.currentTimeMillis() }): List<Group> {
+        treeCache?.let { (groups, at) -> if (now() - at < TREE_CACHE_MS && groups.isNotEmpty()) return groups }
+        val fresh = fetchTree()
+        if (fresh.isNotEmpty()) treeCache = fresh to now()
+        return fresh.ifEmpty { treeCache?.first.orEmpty() }
+    }
+
     suspend fun fetchTree(): List<Group> = withContext(Dispatchers.IO) {
         try {
             val conn = URL(TREE_URL).openConnection() as HttpURLConnection

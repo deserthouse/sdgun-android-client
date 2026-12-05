@@ -15,6 +15,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 
 private data class TabSpec(
     val label: String,
@@ -30,6 +32,9 @@ private val TABS = listOf(
     TabSpec("我的", Icons.Filled.Person, Icons.Outlined.Person),
 )
 
+/** 底栏上「消息」这一项的位置（[TABS] 里的下标）——未读角标只挂在它上面 */
+const val MESSAGES_TAB = 2
+
 /** 底栏（A70-02 单一选中源）：activeIdx 由导航当前 route 推导，
  *  -1=无选中（兼容 WebView 页等不在 tab 模型内的目的地）；
  *  设置页传 3（设置属于"我的"），保证任意时刻恰好一个选中项。 */
@@ -38,6 +43,10 @@ fun AppBottomBar(
     activeIdx: Int,
     onTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** A-09：「消息」上的未读数；0 = 没有未读通知（或不知道） */
+    unreadCount: Int = 0,
+    /** A-09：有未读私信时「消息」图标上的红点（官方的做法：通知计数字、私信点红点） */
+    unreadDot: Boolean = false,
 ) {
     NavigationBar(modifier = modifier) {
         TABS.forEachIndexed { i, tab ->
@@ -45,14 +54,49 @@ fun AppBottomBar(
                 selected = activeIdx == i,
                 onClick = { onTab(i) },
                 icon = {
-                    Icon(
-                        if (activeIdx == i) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
+                    TabIcon(
+                        selected = activeIdx == i, tab = tab,
+                        count = if (i == MESSAGES_TAB) unreadCount else 0,
+                        dot = i == MESSAGES_TAB && unreadDot,
                     )
                 },
                 label = { Text(tab.label) },
             )
         }
+    }
+}
+
+/** tab 图标；「消息」那一项按需套角标（数字 > 99 写 99+；没有数字但有未读私信时是一个红点） */
+@Composable
+private fun TabIcon(selected: Boolean, tab: TabSpec, count: Int, dot: Boolean) {
+    val icon = @Composable {
+        Icon(
+            if (selected) tab.selectedIcon else tab.unselectedIcon,
+            contentDescription = tab.label,
+        )
+    }
+    val text = io.github.deserthouse.sdgun.feature.messages.badgeText(count)
+    when {
+        text.isNotEmpty() -> androidx.compose.material3.BadgedBox(
+            badge = {
+                androidx.compose.material3.Badge(
+                    // 无障碍说明「未读消息 5」；上机脚本靠它核角标上的数
+                    modifier = Modifier.semantics {
+                        this.contentDescription = "未读消息 $text"
+                    },
+                ) { Text(text) }
+            },
+        ) { icon() }
+        dot -> androidx.compose.material3.BadgedBox(
+            badge = {
+                androidx.compose.material3.Badge(
+                    modifier = Modifier.semantics {
+                        this.contentDescription = "未读消息"
+                    },
+                )
+            },
+        ) { icon() }
+        else -> icon()
     }
 }
 
@@ -69,12 +113,14 @@ fun widthTier(screenWidthDp: Int): NavTier = when {
     else -> NavTier.COMPACT
 }
 
-/** 宽档侧栏（替代底栏）：与 AppBottomBar 同源 TABS/选中语义 */
+/** 宽档侧栏（替代底栏）：与 AppBottomBar 同源 TABS/选中语义；「消息」的未读角标同款 */
 @Composable
 fun AppSideRail(
     activeIdx: Int,
     onTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    unreadCount: Int = 0,
+    unreadDot: Boolean = false,
 ) {
     androidx.compose.material3.NavigationRail(modifier = modifier) {
         TABS.forEachIndexed { i, tab ->
@@ -82,9 +128,10 @@ fun AppSideRail(
                 selected = activeIdx == i,
                 onClick = { onTab(i) },
                 icon = {
-                    Icon(
-                        if (activeIdx == i) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.label,
+                    TabIcon(
+                        selected = activeIdx == i, tab = tab,
+                        count = if (i == MESSAGES_TAB) unreadCount else 0,
+                        dot = i == MESSAGES_TAB && unreadDot,
                     )
                 },
                 label = { Text(tab.label) },

@@ -65,6 +65,31 @@ class ThemeInjectorTest {
     }
 
     @Test
+    fun `earlyApplyScript keeps the page script working before every image has loaded`() {
+        // 2026-12-05：页面脚本只在 onPageFinished 注入，60 张动图的帖子冷缓存要 130 秒才「加载完」，
+        // 这期间主题没生效、点图片没反应。导航提交后先注入一份，轮询到页面锚点出现就应用。
+        val names = listOf("base.css", "rules.css", "hide.css", "inject.js")
+        ThemeInjector.testAssets = names.associateWith {
+            java.io.File("src/main/assets/sdg/$it").readText()
+        }
+        try {
+            val early = ThemeInjector.earlyApplyScript(null, scheme)
+            // 定义部分与 onPageFinished 那一份逐字相同：两处都注入时靠 inject.js 首行的守卫保持幂等
+            assertTrue(early.startsWith(ThemeInjector.applyScript()))
+            // 没生效才轮询、生效即停、有上限（不让轮询永远挂着）；开关被关掉（removeCall 立的标记）也停
+            assertTrue(early.contains("if (!window.SDG_APPLY || window.SDG_ACTIVE) return"))
+            assertTrue(early.contains("if (window.SDG_APPLY_OFF || window.SDG_ACTIVE || ++n > 250) { clearInterval(t); return; }"))
+            assertTrue(ThemeInjector.removeCall().startsWith("window.SDG_APPLY_OFF = true;"))
+            // 轮询体里就是 onPageFinished 那一次的应用调用，主题变量同一份
+            assertTrue(early.contains(ThemeInjector.applyCall(scheme)))
+            // 轮询那一段以分号起头：inject.js 末尾没有分号，不加会被接成调用前一个 IIFE 的返回值，整段脚本抛异常
+            assertTrue(early.contains("\n;(function(){ if (!window.SDG_APPLY || window.SDG_ACTIVE) return;"))
+        } finally {
+            ThemeInjector.testAssets = null
+        }
+    }
+
+    @Test
     fun `enrich teardown selector matches dataset attribute casing - AV-04`() {
         val js = applyScriptFromRealAssets()
         // dataset.sdgEn 写入的属性是 data-sdg-en（驼峰→连字符映射）；

@@ -299,46 +299,57 @@ fun sampleSize(width: Int, height: Int, maxEdge: Int): Int {
     return sample
 }
 
-private const val EMOTION_ID = "emotion"
+/** 行内表情的编号：按块的 key（同一段里每个表情各不相同），地址按它交给画图的那一层 */
+private fun emotionSlot(p: ContentBlock.Emotion): String = "emotion:${p.key}"
 
 /**
  * A0-5：一个段落——文字按原样，表情嵌在它出现的位置上，大小跟着正文字号走（1.4 倍行高方块，裁切显示）。
  * 表情图走统一的小图加载器；取不到时留同尺寸的空白，不把文字挤乱。
+ * 帖子里的段落带页边距；[RichText] 是不带边距的那一层（A-08 的私信气泡也用它）。
+ * 文字里给表情占位的替身写「[表情]」——读屏读的是它，不是图片地址（2026-12-05 上机：界面树里念的是一串地址）。
  */
 @Composable
-fun RichParagraph(part: List<ContentBlock>, modifier: Modifier = Modifier) {
+fun RichParagraph(part: List<ContentBlock>, modifier: Modifier = Modifier) =
+    RichText(part, modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+
+@Composable
+fun RichText(
+    part: List<ContentBlock>,
+    modifier: Modifier = Modifier,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyMedium,
+) {
+    val emotions = part.filterIsInstance<ContentBlock.Emotion>()
     val annotated = remember(part) {
         buildAnnotatedString {
             part.forEach { p ->
                 when (p) {
                     is ContentBlock.Text -> append(p.text)
-                    is ContentBlock.Emotion -> appendInlineContent(EMOTION_ID, p.url)   // 第二个参数就是交给下面画图的地址
+                    is ContentBlock.Emotion -> appendInlineContent(emotionSlot(p), "[表情]")
                     else -> {}
                 }
             }
         }
     }
-    val style = MaterialTheme.typography.bodyMedium
     // 表情的大小跟着正文字号走（占位的宽高要用文字单位；画图时再换成 dp）
     val sizeEm: androidx.compose.ui.unit.TextUnit = style.fontSize * 1.4f
     val sizeDp = with(androidx.compose.ui.platform.LocalDensity.current) { sizeEm.toDp() }
     Text(
         text = annotated,
         style = style,
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        inlineContent = mapOf(
-            EMOTION_ID to androidx.compose.foundation.text.InlineTextContent(
+        modifier = modifier,
+        inlineContent = emotions.associate { p ->
+            emotionSlot(p) to androidx.compose.foundation.text.InlineTextContent(
                 androidx.compose.ui.text.Placeholder(sizeEm, sizeEm, androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter),
-            ) { url ->
+            ) {
                 io.github.deserthouse.sdgun.core.image.RemoteImage(
-                    url = url,
+                    url = p.url,
                     modifier = Modifier.size(sizeDp),
                     shape = androidx.compose.ui.graphics.RectangleShape,
                     contentDescription = "表情",
                     maxEdge = 128,
                 ) {}
-            },
-        ),
+            }
+        },
     )
 }
 

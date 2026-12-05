@@ -222,4 +222,40 @@ class BoardFilterTest {
         org.junit.Assert.assertEquals(3, calls)
         org.junit.Assert.assertEquals(rows, (vm.listState as UiState.Data<BoardListRepository.PageResult>).value.rows.map { it.tid })
     }
+
+    // 2026-12-05 读装机证据发现：断网冷进板块 → 联网 → 点「重试」，列表出来了，可顶栏没有板块名、筛选条也没出来。
+    // 板块元数据只在 start 里随首屏取过一次，那次首屏没取到就再也没取；refresh 只重取列表。
+    @org.junit.Test
+    fun `首屏没取到再重试取到列表 板块元数据也补上`() = kotlinx.coroutines.runBlocking {
+        var online = false
+        var metaCalls = 0
+        val vm = BoardViewModel(
+            this,
+            fetchPage = { _, page, _, _ -> if (online) rowPage(page, listOf(10L, 11L)) else null },
+            fetchMeta = {
+                metaCalls++
+                BoardListRepository.BoardMeta(
+                    fid = 153, name = "卫星区", iconUrl = null, postToday = null,
+                    threadCount = null, postCount = null,
+                    orders = listOf("def" to "默认", "lastpost" to "最新"), threadTypes = emptyList(),
+                )
+            },
+        )
+        vm.start(153)                       // 断网：首屏没取到
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertTrue(vm.listState is UiState.RetryableError)
+        org.junit.Assert.assertEquals("首屏没取到时不取元数据", 0, metaCalls)
+        org.junit.Assert.assertNull(vm.meta)
+        online = true
+        vm.refresh(153)                     // 点「重试」
+        kotlinx.coroutines.delay(150)
+        val st = vm.listState as UiState.Data<BoardListRepository.PageResult>
+        org.junit.Assert.assertEquals(listOf(10L, 11L), st.value.rows.map { it.tid })
+        org.junit.Assert.assertEquals("重试取到列表后补取一次元数据", 1, metaCalls)
+        org.junit.Assert.assertEquals("卫星区", vm.meta?.name)
+        org.junit.Assert.assertEquals(listOf("默认", "最新"), vm.meta?.orders?.map { it.second })
+        vm.refresh(153)                     // 元数据已经在手：下拉刷新不再重取
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals(1, metaCalls)
+    }
 }

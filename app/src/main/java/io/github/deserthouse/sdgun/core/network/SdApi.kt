@@ -89,6 +89,35 @@ object SdApi {
             rsaDoFinal("$APP_CODE,$nowSec".toByteArray(Charsets.UTF_8)),
         )
 
+    /**
+     * 分段加密（纯函数，JVM 可测）：明文按 117 字节一段（1024 位 RSA 的 PKCS1 明文上限），逐段加密后首尾相接。
+     * jadx `StrUtil.encryptData` 同构。[encrypt] 注入（真实 = RSA；测试 = 记录分段的假加密）。
+     */
+    fun rsaBlocks(plain: ByteArray, encrypt: (ByteArray) -> ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < plain.size) {
+            val n = minOf(RSA_BLOCK, plain.size - i)
+            out.write(encrypt(plain.copyOfRange(i, i + n)))
+            i += n
+        }
+        return out.toByteArray()
+    }
+
+    const val RSA_BLOCK = 117
+
+    /**
+     * 写接口的 `params`（A-11 改签名用；jadx `MagRsaEncryptUtil.encrypt` 同构）：
+     * 明文分段 RSA 加密后拼起来，再按 Base64.DEFAULT 编码——每 76 字符换行、结尾补换行，与登录密码同一个口径。
+     */
+    fun encryptParams(plain: String): String {
+        if (plain.isEmpty()) return ""       // 官方对空明文也是空串（分段循环一次都不进）
+        val b64 = java.util.Base64.getEncoder().encodeToString(
+            rsaBlocks(plain.toByteArray(Charsets.UTF_8), ::rsaDoFinal),
+        )
+        return b64.chunked(76).joinToString("\n", postfix = "\n")
+    }
+
     /** utdid 首次生成（22 位字母数字，客户端本地身份；服务端不校验真实性） */
     fun newUtdid(seed: Long): String {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"

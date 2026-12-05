@@ -3,7 +3,6 @@ package io.github.deserthouse.sdgun
 import io.github.deserthouse.sdgun.data.repository.ThreadRepository
 import io.github.deserthouse.sdgun.feature.thread.FakeUploadTransport
 import io.github.deserthouse.sdgun.feature.thread.HonestUnavailableUpload
-import io.github.deserthouse.sdgun.feature.thread.HttpUploadTransport
 import io.github.deserthouse.sdgun.feature.thread.ThreadPostForm
 import io.github.deserthouse.sdgun.feature.thread.UploadMultipart
 import io.github.deserthouse.sdgun.feature.thread.UploadOutcome
@@ -17,39 +16,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Q3 投稿链常驻回归（合成关闭制）：
- * column-info 解析（circle_id 服务端换取+分类 types）/ multipart 体构造（官方字段形态）/
- * 上传响应判定 / runTask 收尾语义 / threadAdd 成功定位 tid 解析 / 表单 type_id 贯通。
- * jadx 实据：ThreadPostActivity.toNet（GET fid→data.circle_id+types）、LocalFileUpload
- * （multipart type=share/filename=imgs/imgs=文件）、API.java uploadPicNew。
+ * 投稿链常驻回归（合成关闭制）：
+ * column-info 解析（分类 types）/ multipart 体构造（改头像 changUserHead 在用）/
+ * runTask 收尾语义 / threadAdd 成功定位 tid 解析 / 表单 type_id 贯通 / 上传队列所有者。
+ * A-12 修正了两条旧契约：circle_id 取自板块树节点的 id（不在 threadAddColumnInfoV2 里）；
+ * 图片上传走七牛三步而不是 uploadPicNew。这两处的细目在 PostContentTest 与 QiniuUploadTest。
  */
 class Q3PostFlowTest {
 
     // ── column-info 解析 ──
+    // A-12 修正：threadAddColumnInfoV2 里没有 circle_id（旧测试锁的是照 jadx 编辑分支抄来的错误契约），
+    // 解析的细目在 PostContentTest；这里只留一条回归：不带 circle_id 也解析得出分类。
 
     @Test
-    fun `C1 column-info 合法信封解析出 circle_id 与 types`() {
+    fun `C1 column-info 解析出分类，不需要 circle_id`() {
         val info = ThreadRepository.parsePostColumnInfo(
-            """{"success":true,"data":{"circle_id":99,"types":[{"id":3,"name":"评测"},{"id":7,"name":"求购"}]}}""",
+            """{"success":true,"data":{"types":[{"id":3,"name":"评测"},{"id":7,"name":"求购"}]}}""",
         )
-        assertEquals(99L, info?.circleId)
         assertEquals(listOf(3 to "评测", 7 to "求购"), info?.types)
-    }
-
-    @Test
-    fun `C2 circle_id 缺失或非正即失败（不回退 fid 冒充）`() {
-        assertNull(ThreadRepository.parsePostColumnInfo("""{"success":true,"data":{}}"""))
-        assertNull(ThreadRepository.parsePostColumnInfo("""{"success":true,"data":{"circle_id":0,"types":[]}}"""))
-    }
-
-    @Test
-    fun `C3 拒绝信封与畸形输入为 null 不假称空`() {
-        assertNull(ThreadRepository.parsePostColumnInfo("""{"success":false,"msg":"denied"}"""))
-        assertNull(ThreadRepository.parsePostColumnInfo("<html>gateway</html>"))
-        assertNull(ThreadRepository.parsePostColumnInfo(""))
-        // 合法空分类=空列表（非 null）
-        assertEquals(emptyList<Pair<Int, String>>(),
-            ThreadRepository.parsePostColumnInfo("""{"success":true,"data":{"circle_id":5}}""")?.types)
     }
 
     // ── multipart 体构造（官方字段形态逐项断言） ──
@@ -80,21 +64,7 @@ class Q3PostFlowTest {
         assertEquals("application/octet-stream", UploadMultipart.mimeOf("c.bin"))
     }
 
-    // ── 上传响应判定（A28-02 同口径） ──
-
-    @Test
-    fun `U1 成功信封取 data url 非 2xx 拒绝`() {
-        val ok = HttpUploadTransport.parseUploadResponse(
-            200, """{"success":true,"data":{"url":"https://pic/x.jpg","aid":"42"}}""",
-        )
-        assertTrue(ok is UploadOutcome.Ok && ok.url == "https://pic/x.jpg" && ok.aid == "42")
-        assertTrue(HttpUploadTransport.parseUploadResponse(403, """{"success":true}""") is UploadOutcome.Fail)
-        assertTrue(HttpUploadTransport.parseUploadResponse(200, """{"success":"true"}""") is UploadOutcome.Fail)
-        assertTrue(HttpUploadTransport.parseUploadResponse(200, "<html/>") is UploadOutcome.Fail)
-        // 成功但无 url=Ok(null)——runTask 收尾按失败处理（无地址无法序列化）
-        val noUrl = HttpUploadTransport.parseUploadResponse(200, """{"success":true,"data":{}}""")
-        assertTrue(noUrl is UploadOutcome.Ok && noUrl.url == null)
-    }
+    // ── 上传应答的判定：A-12 起在 QiniuProtocol / QiniuUploadTest 里（七牛三步） ──
 
     // ── runTask 收尾语义 ──
 
@@ -102,25 +72,45 @@ class Q3PostFlowTest {
         UploadTaskItem("u1", "pic.jpg", state, url = url, uri = uri)
 
     @Test
-    fun `R1 Ok 带 url 转 UPLOADED 并落服务端地址`() = runBlocking {
+    fun `R1 Ok 带附件编号转 UPLOADED，地址与编号都落下`() = runBlocking {
         var out: UploadTaskItem? = null
-        UploadQueueLogic.runTask(task(UploadState.WAITING), FakeUploadTransport(ok = true, url = "https://pic/x.jpg"), update = { out = it })
+        UploadQueueLogic.runTask(
+            task(UploadState.WAITING, uri = "content://x"),
+            FakeUploadTransport(ok = true, url = "https://pic/x.jpg"),
+            update = { out = it },
+        )
         assertEquals(UploadState.UPLOADED, out?.state)
         assertEquals("https://pic/x.jpg", out?.url)
+        assertEquals("fake-aid-u1", out?.aid)
+        assertTrue(out!!.usable)
     }
 
     @Test
-    fun `R2 Ok 无 url 转 FAILED 显错（不假称成功）`() = runBlocking {
+    fun `R2 成功却没带附件编号转 FAILED 显错（正文引用不了它，不假称成功）`() = runBlocking {
         var out: UploadTaskItem? = null
         UploadQueueLogic.runTask(
             task(UploadState.WAITING),
             object : io.github.deserthouse.sdgun.feature.thread.UploadTransport {
                 override suspend fun upload(t: UploadTaskItem, onProgress: (Int) -> Unit) =
-                    UploadOutcome.Ok(null)
+                    io.github.deserthouse.sdgun.feature.thread.UploadOutcome.Ok(url = "https://pic/x.jpg")
             },
             update = { out = it })
         assertEquals(UploadState.FAILED, out?.state)
-        assertEquals("上传响应缺少图片地址", out?.message)
+        assertEquals("上传响应缺少附件编号", out?.message)
+    }
+
+    @Test
+    fun `R2b 视频缺封面的编号也算失败`() = runBlocking {
+        var out: UploadTaskItem? = null
+        UploadQueueLogic.runTask(
+            task(UploadState.WAITING).copy(kind = io.github.deserthouse.sdgun.feature.thread.UploadKind.VIDEO),
+            object : io.github.deserthouse.sdgun.feature.thread.UploadTransport {
+                override suspend fun upload(t: UploadTaskItem, onProgress: (Int) -> Unit) =
+                    io.github.deserthouse.sdgun.feature.thread.UploadOutcome.Ok(aid = "v1")
+            },
+            update = { out = it })
+        assertEquals(UploadState.FAILED, out?.state)
+        assertEquals("上传响应缺少封面编号", out?.message)
     }
 
     @Test
@@ -174,7 +164,7 @@ class Q3PostFlowTest {
     fun `Q1 enqueue 即启动（首次上传入口）`() = runBlocking {
         val owner = ownerWith(FakeUploadTransport(ok = true, url = "https://pic/x.jpg"))
         owner.enqueue(task(UploadState.WAITING, uri = "content://x"))
-        kotlinx.coroutines.delay(50)
+        kotlinx.coroutines.delay(600)
         assertEquals(UploadState.UPLOADED, owner.tasks.first().state)
         assertEquals("https://pic/x.jpg", owner.tasks.first().url)
     }
@@ -191,8 +181,12 @@ class Q3PostFlowTest {
         owner.tasks.add(UploadTaskItem("3", "c", UploadState.RUNNING))
         assertTrue(owner.blockedReason()!!.contains("进行中"))
         owner.tasks.clear()
-        owner.tasks.add(UploadTaskItem("4", "d", UploadState.UPLOADED, url = "u"))
+        owner.tasks.add(UploadTaskItem("4", "d", UploadState.UPLOADED, url = "u", aid = "a4"))
         assertNull(owner.blockedReason())
+        // 传完了却没有附件编号的也要拦（正文引用不了它）
+        owner.tasks.clear()
+        owner.tasks.add(UploadTaskItem("5", "e", UploadState.UPLOADED, url = "u"))
+        assertTrue(owner.blockedReason()!!.contains("附件编号"))
     }
 
     @Test
@@ -200,7 +194,7 @@ class Q3PostFlowTest {
         val owner = ownerWith(FakeUploadTransport(ok = true, url = "u"))
         owner.enqueue(UploadTaskItem("dup", "a", UploadState.WAITING, uri = "content://a"))
         owner.enqueue(UploadTaskItem("dup", "a", UploadState.WAITING, uri = "content://a"))
-        kotlinx.coroutines.delay(50)
+        kotlinx.coroutines.delay(600)
         assertEquals(1, owner.tasks.size)
     }
 

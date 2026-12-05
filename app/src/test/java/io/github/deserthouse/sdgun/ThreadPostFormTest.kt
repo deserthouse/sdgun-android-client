@@ -1,7 +1,6 @@
 package io.github.deserthouse.sdgun
 
 import io.github.deserthouse.sdgun.feature.thread.ThreadPostForm
-import io.github.deserthouse.sdgun.feature.thread.UploadTaskItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -38,31 +37,7 @@ class ThreadPostFormTest {
         assertEquals("153", p["circle_id"])
     }
 
-    // ── R2/A3-3：附件序列化（合成关闭口径）──
-    @org.junit.Test
-    fun `UPLOADED 附件序列化进正文尾部`() {
-        val U = io.github.deserthouse.sdgun.feature.thread.UploadState.UPLOADED
-        val tasks = listOf(
-            UploadTaskItem("u1", "kit.zip", U, url = "uploaded://kit.zip"),
-            UploadTaskItem("u2", "failed.png", io.github.deserthouse.sdgun.feature.thread.UploadState.FAILED),
-            UploadTaskItem("u3", "running.png", io.github.deserthouse.sdgun.feature.thread.UploadState.RUNNING),
-        )
-        val out = io.github.deserthouse.sdgun.feature.thread.UploadQueueLogic
-            .serializeUploadedInto("正文", tasks)
-        org.junit.Assert.assertTrue(out.startsWith("正文"))
-        org.junit.Assert.assertTrue(out.contains("[附件] kit.zip uploaded://kit.zip"))
-        org.junit.Assert.assertFalse("失败/在途不得序列化", out.contains("failed.png"))
-        org.junit.Assert.assertFalse(out.contains("running.png"))
-    }
-
-    @org.junit.Test
-    fun `无 UPLOADED 资源时原样返回`() {
-        val tasks = listOf(
-            UploadTaskItem("u1", "a.png", io.github.deserthouse.sdgun.feature.thread.UploadState.FAILED))
-        val out = io.github.deserthouse.sdgun.feature.thread.UploadQueueLogic
-            .serializeUploadedInto("正文", tasks)
-        org.junit.Assert.assertEquals("正文", out)
-    }
+    // 附件不再写成「[附件] 文件名 地址」的文字行：A-12 起正文是内容块的 JSON，细目在 PostContentTest
 
     @org.junit.Test
     fun `VOTE 请求为 GET 且携带 content_id option_id`() {

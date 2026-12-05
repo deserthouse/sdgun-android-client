@@ -106,6 +106,13 @@ object SdImages {
         synchronized(failed) { failed.remove(key(u, maxEdge)) }
     }
 
+    /** 换了头像之后调一下：新旧两个地址只要还在缓存里就清掉，下次显示重新取（服务端若回同一个地址，也不会一直画旧图） */
+    fun evict(url: String?) {
+        val u = normalizeImageUrl(url) ?: return
+        val prefix = "$u#"
+        for (k in cache.snapshot().keys.filter { it.startsWith(prefix) }) cache.remove(k)
+    }
+
     /**
      * 取一张图。失败不会立刻返回：留在画面上的组件会按退避间隔再试，直到取到、自动重试用完，或者组件离开画面
      * （调用方的协程被取消）——所以重试只发生在图片真的还显示着的时候，离开画面后既没有多余请求，也没有迟到回写。

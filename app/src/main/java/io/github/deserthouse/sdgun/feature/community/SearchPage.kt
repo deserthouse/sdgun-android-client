@@ -105,6 +105,26 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     }
 }
 
+/**
+ * A-10：合成模式下的用户搜索结果（设置 → 开发者 → 「合成个人数据」选「有数据」时用）。
+ * 用户搜索要登录才能调真接口，自动化不碰真实账号——上机核「搜索结果里的头像是真图」用这份。
+ * 头像借用两个公开板块图标的地址（本站图床上的真图）；编号给互不相同的负数——行不可点
+ * （合成的人不该落到哪个真实用户的主页），列表的 key 也不会撞。
+ */
+internal fun syntheticSearchUsers(): List<ProfileRepository.PersonItem> = listOf(
+    ProfileRepository.PersonItem(
+        userId = -1L, name = "（合成）搜索结果·甲",
+        head = "https://bbs.sdgun.com.cn/data/attachment/common/d6/common_39_icon.jpg", extra = null,
+    ),
+    ProfileRepository.PersonItem(
+        userId = -2L, name = "（合成）搜索结果·乙",
+        head = "https://picapp.sdgun.net/pic/20190610/qi_niu_1560146784064_892_99_667.png", extra = null,
+    ),
+    ProfileRepository.PersonItem(
+        userId = -3L, name = "（合成）搜索结果·丙", head = null, extra = null,
+    ),
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchPage(

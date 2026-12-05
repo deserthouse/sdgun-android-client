@@ -1,28 +1,37 @@
 package io.github.deserthouse.sdgun.feature.thread
 
-import androidx.compose.runtime.saveable.Saver
-import kotlinx.coroutines.launch
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -33,22 +42,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import io.github.deserthouse.sdgun.core.image.ResizedImage
+import io.github.deserthouse.sdgun.data.repository.ThreadRepository
 import io.github.deserthouse.sdgun.core.model.MutationState
-import io.github.deserthouse.sdgun.core.model.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /**
- * U3-c（F14 前半）：发帖表单（threadAdd，jadx ThreadPostActivity.toPost 同构）
- * + 附件任务队列 UI（选片/进度/重试/失败态；传输后端接口化——真实上传=MANUAL）。
+ * 发帖表单（threadAdd）与附件上传队列（批 A1b / A-12 重做上传链）。
  *
- * 诚实边界：
- * - 提交走 MutationRunner 五态（假服务三分支=装机走查；真端点无 auth=同盾未复刻，
- *   真实写入验收=用户 MANUAL，B2 先例）；
- * - 传输后端未接入：附件任务恒失败态+可重试+可移除，提交被附件阻塞时给明确说明。
+ * 发出去的 content 是「内容块」的 JSON（见 [PostContent]），图片、视频靠附件编号引用；
+ * 附件编号由七牛三步上传换来（见 [QiniuUploader]）。真实上传与发帖不用真实账号测（写面只做不测），
+ * 装机走查走调试包的假传输（[FakeUploadTransport]）。
  */
 
 data class ThreadPostForm(
@@ -56,17 +70,20 @@ data class ThreadPostForm(
     val content: String,
     val fid: Long,
     val circleId: Long,
-    /** Q3：分类 id（threadAddColumnInfoV2 data.types 选择；null=未选/板块无分类） */
+    /** 分类 id（threadAddColumnInfoV2 的 types；null=未选 / 板块没有分类） */
     val typeId: Int? = null,
+    /** @ 到的用户编号（官方 users 参数；只带真的 @ 了的人） */
+    val userIds: List<Long> = emptyList(),
 ) {
     fun validate(): String? = when {
         title.isBlank() -> "请填写标题"
         content.isBlank() -> "请填写正文"
         fid <= 0 -> "缺少板块参数"
+        circleId <= 0 -> "缺少板块参数"
         else -> null
     }
 
-    /** THREAD_POST 表单（jadx 同构：title/content/fid/circle_id/type_id；auth/users/vest 本版不带） */
+    /** THREAD_POST 表单（官方 toPost 同构：title/content/fid/circle_id，选了分类才带 type_id，@ 了人才带 users） */
     fun toParams(): Map<String, String> {
         val m = mutableMapOf(
             "title" to title.trim(),
@@ -75,55 +92,100 @@ data class ThreadPostForm(
             "circle_id" to circleId.toString(),
         )
         if (typeId != null) m["type_id"] = typeId.toString()
+        if (userIds.any { it > 0 }) m["users"] = PostContent.usersParam(userIds)
         return m
     }
 }
 
-/** 附件任务（R2/A3-1 升级：UUID 防 id 冲突；UPLOADED 态+url 供资源序列化；Q3：+uri 供真实传输读取） */
+/** 上传任务：图片或视频 */
+enum class UploadKind { IMAGE, VIDEO }
+
 data class UploadTaskItem(
     val uuid: String,
     val name: String,
     val state: UploadState,
     val message: String? = null,
     val url: String? = null,
-    /** Q3：内容 Uri（真实传输读取字节用；合成任务为 null） */
+    /** 内容 Uri（真实传输读取字节用；合成任务为 null） */
     val uri: String? = null,
-)
+    /** A-12：图片还是视频 */
+    val kind: UploadKind = UploadKind.IMAGE,
+    /** A-12：换到的附件编号——发帖正文里引用的就是它（视频任务是 video_aid） */
+    val aid: String? = null,
+    /** A-12：视频的封面附件编号 pic_aid */
+    val thumbAid: String? = null,
+) {
+    /** 上传完成、编号齐全，可以放进正文 */
+    val usable: Boolean
+        get() = state == UploadState.UPLOADED && !aid.isNullOrBlank() &&
+            (kind == UploadKind.IMAGE || !thumbAid.isNullOrBlank())
+}
 
 enum class UploadState { WAITING, RUNNING, UPLOADED, FAILED }
 
-/** Q3：上传结果（区别于 Boolean——成功必须携带服务端 URL 才算可用于序列化） */
+/** 上传结果：成功必须带附件编号（正文靠它引用图片）；[url] 是服务端给的图片地址，视频可以没有 */
 sealed class UploadOutcome {
-    data class Ok(val url: String?, val aid: String? = null) : UploadOutcome()
+    data class Ok(val url: String? = null, val aid: String? = null, val thumbAid: String? = null) : UploadOutcome()
     data class Fail(val msg: String) : UploadOutcome()
 }
 
-/**
- * 传输后端抽象：Q3 起真实实现=[HttpUploadTransport]（uploadPicNew multipart，
- * jadx LocalFileUpload 实锤：字段 type=share/filename=imgs/imgs=文件，响应 data.aid+url）。
- * 测试/合成注入 [FakeUploadTransport]。
- */
+/** 传输后端：真实实现=[HttpUploadTransport]（七牛三步），合成走查注入 [FakeUploadTransport]。 */
 fun interface UploadTransport {
     suspend fun upload(task: UploadTaskItem, onProgress: (Int) -> Unit): UploadOutcome
 }
 
-/** 合成不可用传输（游客/未带 token 时诚实失败，不假称可用） */
+/** 游客 / 没带登录令牌：诚实失败，不假称可用 */
 val HonestUnavailableUpload: UploadTransport = UploadTransport { _, _ ->
     UploadOutcome.Fail("传输后端未就绪（游客态不可上传）")
 }
 
-/** debug/合成验证：可脚本化的成功/失败假传输（零触网） */
-class FakeUploadTransport(private val ok: Boolean = true, private val url: String = "fake://img") :
-    UploadTransport {
-    override suspend fun upload(task: UploadTaskItem, onProgress: (Int) -> Unit): UploadOutcome =
-        if (ok) UploadOutcome.Ok(url) else UploadOutcome.Fail("（合成）上传失败")
+/**
+ * 调试包的假传输（零触网）：成功时给一个合成的附件编号，发帖正文里引用的就是它——装机走查能看到完整的块格式。
+ * 失败分支给固定的原因，走查「失败 → 重试 / 移除」。
+ */
+class FakeUploadTransport(private val ok: Boolean = true, private val url: String = "fake://img") : UploadTransport {
+    override suspend fun upload(task: UploadTaskItem, onProgress: (Int) -> Unit): UploadOutcome {
+        kotlinx.coroutines.delay(150)      // 一点模拟耗时：装机走查能看到「上传中」的状态
+        return when {
+            !ok -> UploadOutcome.Fail("（合成）上传失败")
+            task.kind == UploadKind.VIDEO ->
+                UploadOutcome.Ok(url = null, aid = "fake-video-${task.uuid}", thumbAid = "fake-cover-${task.uuid}")
+            else -> UploadOutcome.Ok(url = url, aid = "fake-aid-${task.uuid}")
+        }
+    }
 }
+
+/**
+ * 用哪个传输（纯函数，JVM 可测）。调试包的假服务模式优先于登录态：合成会话的令牌不能拿去打真实的上传链——
+ * 发帖走假网关而上传走真七牛的话，文件会真的传上去，帖子却是假的（2026-12-05 上机前审路由接线时发现：
+ * [FakeUploadTransport] 定义了却没接进任何路由）。其次登录=真实上传；游客=诚实不可用。
+ */
+fun uploadTransportFor(
+    fakeMode: Boolean,
+    authed: Boolean,
+    real: () -> UploadTransport,
+): UploadTransport = when {
+    fakeMode -> FakeUploadTransport()
+    authed -> real()
+    else -> HonestUnavailableUpload
+}
+
+/**
+ * 调试包假服务模式下的栏目夹具（threadAddColumnInfoV2 要登录令牌，合成会话的令牌打不通）：
+ * 两个分类且必选，走查「不选分类不能发」；视频规则照本站实测的那一份。circle_id 不在这里，仍取真实的板块树（游客可读）。
+ */
+val SYNTHETIC_POST_INFO = io.github.deserthouse.sdgun.data.repository.ThreadRepository.PostColumnInfo(
+    types = listOf(9001 to "（合成）评测", 9002 to "（合成）求购"),
+    typeRequire = true,
+    publishTips = "（合成）本版只收成品，请勿发布半成品。",
+    video = io.github.deserthouse.sdgun.data.repository.ThreadRepository.VideoRule(open = true, maxSeconds = 15, maxMb = 5),
+)
 
 object UploadMultipart {
 
     /**
-     * multipart/form-data 体构造（纯函数，JVM 可测）：
-     * 官方形态（jadx LocalFileUpload.onUpload）：type=share / filename=imgs / imgs=文件 / time_stamp。
+     * multipart/form-data 体构造（纯函数，JVM 可测）。改头像（changUserHead）在用：
+     * 字段、文件部分的字段名 / 文件名 / MIME 由调用方给。
      */
     fun build(
         boundary: String,
@@ -158,160 +220,307 @@ object UploadMultipart {
     }
 }
 
-/** Q3 真实上传传输：uploadPicNew multipart（token 走 MAGAPPX UA 第 8 段，与写面同源）。 */
+/**
+ * 真实上传传输：七牛三步（取令牌 → 上传 → 换附件编号，见 [QiniuUploader]）。
+ * 图片先压成最长边 1920 的 JPEG（动图不超过 4 MB 的原样上传，保留动画）；视频取一帧做封面，按流分片上传（不整段进内存）。
+ * token 是登录令牌（MAGAPPX UA 的第 8 段）；[videoRule] 是站方对视频的限制（threadAddColumnInfoV2 的 video_config）。
+ */
 class HttpUploadTransport(
-    private val context: android.content.Context,
+    private val context: Context,
     private val token: String,
+    private val uploader: QiniuUploader = QiniuUploader.real(),
+    private val videoRule: ThreadRepository.VideoRule? = null,
 ) : UploadTransport {
 
     override suspend fun upload(task: UploadTaskItem, onProgress: (Int) -> Unit): UploadOutcome {
-        val uriStr = task.uri ?: return UploadOutcome.Fail("任务缺少本地文件引用")
-        val bytes = try {
-            context.contentResolver.openInputStream(android.net.Uri.parse(uriStr))?.use { it.readBytes() }
-        } catch (e: Exception) { null } ?: return UploadOutcome.Fail("读取本地文件失败")
-        if (bytes.size > 8 * 1024 * 1024) return UploadOutcome.Fail("图片超过 8MB 限制")
-        val boundary = "sdgun" + java.util.UUID.randomUUID().toString().replace("-", "")
-        val fields = mapOf(
-            "type" to "share",
-            "filename" to "imgs",
-            "time_stamp" to (System.currentTimeMillis() / 1000).toString(),
-        )
-        val body = UploadMultipart.build(
-            boundary, fields, "imgs", task.name, bytes, UploadMultipart.mimeOf(task.name),
-        )
-        return withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val conn = java.net.URL(UPLOAD_PIC_NEW).openConnection()
-                    as java.net.HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.doOutput = true
-                conn.connectTimeout = 15000
-                conn.readTimeout = 30000
-                conn.setRequestProperty("User-Agent", magappxUa(token))
-                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                conn.setFixedLengthStreamingMode(body.size)
-                try {
-                    conn.outputStream.use { out ->
-                        var sent = 0
-                        var i = 0
-                        while (i < body.size) {
-                            val n = minOf(8192, body.size - i)
-                            out.write(body, i, n)
-                            i += n; sent += n
-                            onProgress(sent * 100 / body.size)
-                        }
-                    }
-                    val code = conn.responseCode
-                    val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                        ?.bufferedReader()?.readText()
-                    parseUploadResponse(code, text)
-                } finally { conn.disconnect() }
-            } catch (e: Exception) {
-                UploadOutcome.Fail("上传失败：${e.message ?: "网络错误"}")
+        if (task.uri.isNullOrBlank()) return UploadOutcome.Fail("任务缺少本地文件引用")
+        return withContext(Dispatchers.IO) {
+            when (task.kind) {
+                UploadKind.IMAGE -> uploadImage(task.uri, onProgress)
+                UploadKind.VIDEO -> uploadVideo(task.uri, onProgress)
             }
         }
     }
 
-    companion object {
-        /** jadx API.java:155 实锤 */
-        const val UPLOAD_PIC_NEW = "https://mag1.sdgun.net/core/attachment/attachment/uploadPicNew"
+    private fun open(uri: String) = { context.contentResolver.openInputStream(Uri.parse(uri)) }
 
-        /** 响应判定（A28-02 同口径：非 2xx 不得 Ok；success 严格布尔；url 缺失=Ok(null) 上层显错） */
-        fun parseUploadResponse(httpCode: Int, body: String?): UploadOutcome {
-            if (httpCode !in 200..299) return UploadOutcome.Fail("HTTP $httpCode")
-            return try {
-                val obj = org.json.JSONObject(body ?: return UploadOutcome.Fail("响应为空"))
-                val success = obj.opt("success")
-                if (success !is Boolean) return UploadOutcome.Fail("服务器返回的内容无法识别，请稍后重试")
-                if (!success) return UploadOutcome.Fail(obj.optString("msg").ifBlank { "服务器拒绝了这次上传" })
-                val data = obj.optJSONObject("data")
-                UploadOutcome.Ok(
-                    url = data?.optString("url")?.takeIf { it.isNotBlank() }
-                        ?: obj.optString("url").takeIf { it.isNotBlank() },
-                    aid = data?.optString("aid")?.takeIf { it.isNotBlank() },
-                )
-            } catch (e: Exception) { UploadOutcome.Fail("响应解析失败") }
+    private fun uploadImage(uri: String, onProgress: (Int) -> Unit): UploadOutcome {
+        val head = open(uri)()?.use { s -> ByteArray(6).also { buf -> s.read(buf) } }
+            ?: return UploadOutcome.Fail("读取本地文件失败")
+        val gif = head.size >= 4 && head[0] == 'G'.code.toByte() && head[1] == 'I'.code.toByte() &&
+            head[2] == 'F'.code.toByte() && head[3] == '8'.code.toByte()
+        val image: ResizedImage
+        val mime: String
+        val ext: String
+        if (gif) {
+            // 动图原样上传，保留动画；超过表单上传的上限就不要了（转码会丢动画）
+            val raw = open(uri)()?.use { it.readBytes() } ?: return UploadOutcome.Fail("读取本地文件失败")
+            if (raw.size > QiniuProtocol.PUT_THRESHOLD) return UploadOutcome.Fail("动图超过 4MB，请换一张或先压缩")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            raw.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+            image = ResizedImage(raw, bounds.outWidth, bounds.outHeight)
+            mime = "image/gif"
+            ext = ".gif"
+        } else {
+            image = io.github.deserthouse.sdgun.core.image.ImageResize.jpeg(
+                open(uri), maxEdge = POST_IMAGE_EDGE, maxBytes = POST_IMAGE_MAX_BYTES,
+            ) ?: return UploadOutcome.Fail("这张图读不出来，可能不是图片文件")
+            mime = "image/jpeg"
+            ext = ".jpg"
+        }
+        return when (val r = uploader.uploadPictureBlocking(
+            token, image.bytes, mime, ext, image.width, image.height, onProgress,
+        )) {
+            is QiniuUploader.Result.Pic -> UploadOutcome.Ok(url = r.url, aid = r.aid)
+            is QiniuUploader.Result.Fail -> UploadOutcome.Fail(r.msg)
+            is QiniuUploader.Result.Video -> UploadOutcome.Fail("应答异常，请重试")
         }
     }
 
-    private fun magappxUa(token: String): String =
-        "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
+    private fun uploadVideo(uri: String, onProgress: (Int) -> Unit): UploadOutcome {
+        val body = videoBody(uri) ?: return UploadOutcome.Fail("读取本地视频失败")
+        if (body.length > MAX_VIDEO_BYTES) return UploadOutcome.Fail("视频超过 ${MAX_VIDEO_BYTES / 1024 / 1024}MB，请先压缩")
+        // 站方的限制在上传之前就说明白，别让人白等一场上传（时长取不到就只看大小）
+        videoRuleIssue(videoRule, body.length, durationSeconds(uri))?.let { return UploadOutcome.Fail(it) }
+        val cover = VideoThumb.frame(context, uri) ?: return UploadOutcome.Fail("读不出这段视频，请换一段")
+        return when (val r = uploader.uploadVideoBlocking(
+            token, body, cover.bytes, cover.width, cover.height, onProgress,
+        )) {
+            is QiniuUploader.Result.Video -> UploadOutcome.Ok(url = null, aid = r.videoAid, thumbAid = r.picAid)
+            is QiniuUploader.Result.Fail -> UploadOutcome.Fail(r.msg)
+            is QiniuUploader.Result.Pic -> UploadOutcome.Fail("应答异常，请重试")
+        }
+    }
+
+    /** 视频按流上传：长度先问文件描述符，再问提供方的大小列；都问不到（个别相册）才退回整段读 */
+    private fun videoBody(uri: String): UploadBody? {
+        val u = Uri.parse(uri)
+        fun ask(query: () -> Long?): Long = runCatching(query).getOrNull() ?: -1L
+        val fromDescriptor = ask { context.contentResolver.openAssetFileDescriptor(u, "r")?.use { it.length } }
+        val length = if (fromDescriptor > 0L) fromDescriptor else ask {
+            context.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        }
+        if (length > 0L) {
+            return UploadBody(length) {
+                context.contentResolver.openInputStream(u) ?: throw java.io.IOException("视频打不开了")
+            }
+        }
+        // 问不到长度：最多只读到兜底上限再多一字（超过就按超限处理，不把更大的文件整个读进内存）
+        val cap = MAX_VIDEO_BYTES + 1
+        val sink = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        open(uri)()?.use { s ->
+            while (total < cap) {
+                val n = s.read(buf, 0, minOf(buf.size.toLong(), cap - total).toInt())
+                if (n < 0) break
+                sink.write(buf, 0, n)
+                total += n
+            }
+        } ?: return null
+        return UploadBody.of(sink.toByteArray())
+    }
+
+    private fun durationSeconds(uri: String): Int? = try {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, Uri.parse(uri))
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toIntOrNull()?.let { (it + 999) / 1000 }
+        } finally {
+            runCatching { retriever.release() }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    companion object {
+        /** 发帖图片压到最长边 1920（与官方客户端发帖前压缩的量级一致），并在 4 MB 以内走表单上传 */
+        const val POST_IMAGE_EDGE = 1920
+        const val POST_IMAGE_MAX_BYTES = 4 * 1024 * 1024 - 64 * 1024
+        /** 站方没给 video_config 时的兜底上限 */
+        const val MAX_VIDEO_BYTES = 200L * 1024 * 1024
+    }
+}
+
+/**
+ * 视频过不过站方的限制（threadAddColumnInfoV2 的 video_config）；过不了给出原因，过了返回 null。
+ * 官方客户端是先裁剪、压缩再按这条规则把关；这里不压缩，所以超了就直说，让人先在别处弄小。
+ * 规则是 null（站方没说）或某项上限是 0 = 不拦。时长不足 1 秒按 1 秒算。
+ */
+fun videoRuleIssue(
+    rule: ThreadRepository.VideoRule?,
+    sizeBytes: Long,
+    durationSec: Int?,
+): String? {
+    rule ?: return null
+    val mb = String.format(java.util.Locale.US, "%.1f MB", sizeBytes / 1048576.0)
+    return when {
+        !rule.open -> "这个账号不能发视频"
+        rule.maxSeconds > 0 && durationSec != null && durationSec > rule.maxSeconds ->
+            "视频最长 ${rule.maxSeconds} 秒（这段 $durationSec 秒），先裁短再发"
+        rule.maxMb > 0 && sizeBytes >= rule.maxMb * 1_048_576L ->
+            "视频要小于 ${rule.maxMb} MB（这段 $mb）；这个客户端不压缩视频，请先在别处压小"
+        else -> null
+    }
+}
+
+/** 视频封面：取第一帧附近的画面，长边不超过 maxEdge */
+object VideoThumb {
+    fun frameBitmap(context: Context, uri: String, maxEdge: Int = 720): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, Uri.parse(uri))
+            val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
+            val scale = minOf(1f, maxEdge.toFloat() / maxOf(frame.width, frame.height))
+            if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    frame, (frame.width * scale).toInt().coerceAtLeast(1),
+                    (frame.height * scale).toInt().coerceAtLeast(1), true,
+                )
+            } else frame
+        } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** 上传用的封面：JPEG（质量 80） */
+    fun frame(context: Context, uri: String, maxEdge: Int = 720): ResizedImage? {
+        val small = frameBitmap(context, uri, maxEdge) ?: return null
+        val out = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        return ResizedImage(out.toByteArray(), small.width, small.height)
+    }
+}
+
+/** 调试包自测（广播 SELFTEST，kind=thumb）：封面取不取得到、多大。返回写进 logcat 的那一行 */
+fun videoThumbSelfTest(context: Context, uri: String, edge: Int): String = try {
+    val cover = VideoThumb.frame(context, uri, edge)
+    if (cover == null) "selftest thumb fail: null" else "selftest thumb ok ${cover.width}x${cover.height} ${cover.bytes.size} bytes"
+} catch (e: Exception) {
+    "selftest thumb fail: $e"
+}
+
+/**
+ * 选中的文件在上传列表里叫什么：先问相册要显示名（IMG_20261205_103000.jpg 之类），问不到就叫「图片 2」「视频」。
+ * 不能拿地址的最后一段当名字——相册给的是 …/media/122，列表里会出现一个没头没尾的「122」（2026-12-05 上机看到）。
+ */
+fun pickedName(context: Context, uri: Uri, kind: UploadKind, index: Int): String {
+    val shown = runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()?.trim().orEmpty()
+    return shown.ifEmpty { if (kind == UploadKind.VIDEO) "视频" else "图片 $index" }
 }
 
 /** 附件队列状态机（组合外可测的纯推进逻辑） */
 object UploadQueueLogic {
 
     /**
-     * 重试一轮：等待/失败→RUNNING→按 transport 结果收尾。
-     * Q3：Ok(url)→UPLOADED+url（url 缺失=失败——无服务端地址无法序列化，显错不假称成功）。
+     * 跑一个任务：等待/失败 → RUNNING → 按传输结果收尾。
+     * 成功必须带附件编号（正文靠它引用图片；视频还要封面的编号）——缺了按失败处理，不假称成功。
+     * 传输抛出来的异常一律收成失败：进程重建后恢复的任务，它手里的相册地址可能已经没有读取授权
+     * （FileNotFoundException / SecurityException），不接住的话每次启动都会再抛一次、应用反复崩。
      */
     suspend fun runTask(
         task: UploadTaskItem,
         transport: UploadTransport,
         update: (UploadTaskItem) -> Unit,
-        /** WP4-A/S02：进度百分比（未传=静默） */
+        /** 进度百分比（未传=静默） */
         onProgress: (Int) -> Unit = {},
     ) {
         if (task.state == UploadState.RUNNING || task.state == UploadState.UPLOADED) return
         update(task.copy(state = UploadState.RUNNING, message = null))
-        val outcome = transport.upload(task) { pct -> onProgress(pct) }
+        val outcome = try {
+            transport.upload(task) { pct -> onProgress(pct) }
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            UploadOutcome.Fail(transportCrashMessage(e))
+        } catch (e: OutOfMemoryError) {
+            UploadOutcome.Fail("内存不够，处理不了这么大的文件，请换一个小一些的")
+        }
         update(
             when (outcome) {
-                is UploadOutcome.Ok ->
-                    if (!outcome.url.isNullOrBlank()) task.copy(
+                is UploadOutcome.Ok -> when {
+                    outcome.aid.isNullOrBlank() ->
+                        task.copy(state = UploadState.FAILED, message = "上传响应缺少附件编号")
+                    task.kind == UploadKind.VIDEO && outcome.thumbAid.isNullOrBlank() ->
+                        task.copy(state = UploadState.FAILED, message = "上传响应缺少封面编号")
+                    else -> task.copy(
                         state = UploadState.UPLOADED, message = null, url = outcome.url,
-                    ) else task.copy(
-                        state = UploadState.FAILED, message = "上传响应缺少图片地址",
+                        aid = outcome.aid, thumbAid = outcome.thumbAid,
                     )
+                }
                 is UploadOutcome.Fail -> task.copy(state = UploadState.FAILED, message = outcome.msg)
-            }
+            },
         )
     }
 
-    /**
-     * R2/A3-3：投稿资源序列化（纯函数）——UPLOADED 资源以附件行并入正文尾部；
-     * 未上传资源不序列化（由调用方阻断提交）。无资源=原样返回。
-     */
-    fun serializeUploadedInto(content: String, tasks: List<UploadTaskItem>): String {
-        val uploaded = tasks.filter { it.state == UploadState.UPLOADED && !it.url.isNullOrBlank() }
-        if (uploaded.isEmpty()) return content
-        val lines = uploaded.joinToString("\n") { "[附件] ${it.name} ${it.url}" }
-        return content.trimEnd() + "\n\n" + lines
+    /** 传输抛异常时给用户看的原因（纯函数，JVM 可测） */
+    fun transportCrashMessage(e: Throwable): String = when (e) {
+        is SecurityException, is java.io.FileNotFoundException ->
+            "读不到这个文件了（可能已在相册里删除），请移除后重新选择"
+        else -> "上传出错：${e.javaClass.simpleName}"
     }
+
+    /** 已上传、编号齐全的图片的附件编号（按加入的顺序） */
+    fun imageAids(tasks: List<UploadTaskItem>): List<String> =
+        tasks.filter { it.kind == UploadKind.IMAGE && it.usable }.mapNotNull { it.aid }
+
+    /** 已上传、编号齐全的视频：(video_aid, pic_aid) */
+    fun videos(tasks: List<UploadTaskItem>): List<Pair<String, String>> =
+        tasks.filter { it.kind == UploadKind.VIDEO && it.usable }
+            .mapNotNull { t -> t.aid?.let { v -> t.thumbAid?.let { p -> v to p } } }
 }
 
-/** WP4-A/S02：任务恢复 Saver（进程/配置重建后 URI/进度态保留；RUNNING→WAITING 待补启） */
+/** 任务恢复 Saver（进程 / 配置重建后 URI、进度态、已换到的编号都保留；RUNNING→WAITING 待补启） */
 val UploadTasksSaver: androidx.compose.runtime.saveable.Saver<
     androidx.compose.runtime.snapshots.SnapshotStateList<UploadTaskItem>, List<List<String>>> =
     androidx.compose.runtime.saveable.Saver(
         save = { list ->
             list.map {
                 listOf(it.uuid, it.name, it.state.name,
-                    it.message ?: " ", it.url ?: " ", it.uri ?: " ")
+                    it.message ?: "\u0000", it.url ?: "\u0000", it.uri ?: "\u0000",
+                    it.kind.name, it.aid ?: "\u0000", it.thumbAid ?: "\u0000")
             }
         },
         restore = { rows ->
             val restored = androidx.compose.runtime.mutableStateListOf<UploadTaskItem>()
             restored.apply {
                 rows.forEach { r ->
+                    // 旧版本存下来的行只有 6 列（没有 kind / aid）：按图片、没有编号处理——回来重新上传
+                    val kindName = r.getOrNull(6)
                     add(
                         UploadTaskItem(
                             uuid = r[0], name = r[1],
                             state = if (r[2] == "RUNNING") UploadState.WAITING
+                            else if (kindName == null && r[2] == "UPLOADED") UploadState.WAITING
                             else UploadState.valueOf(r[2]),
-                            message = r[3].takeIf { it != " " },
-                            url = r[4].takeIf { it != " " },
-                            uri = r[5].takeIf { it != " " },
-                        ))
+                            message = r[3].takeIf { it != "\u0000" },
+                            url = r[4].takeIf { it != "\u0000" },
+                            uri = r[5].takeIf { it != "\u0000" },
+                            kind = kindName?.let { runCatching { UploadKind.valueOf(it) }.getOrNull() }
+                                ?: UploadKind.IMAGE,
+                            aid = r.getOrNull(7)?.takeIf { it != "\u0000" },
+                            thumbAid = r.getOrNull(8)?.takeIf { it != "\u0000" },
+                        ),
+                    )
                 }
             }
         },
     )
 
 /**
- * WP4-A/A1104-S02：上传队列所有者——enqueue 即自动启动（旧实现 WAITING 无调度=首次上传不可达）。
- * jobs 按 uuid 管理（取消/重试幂等）；阻塞计数供发布门显因。
- * transport 注入（合成关闭制：fake 全链零触网）。
+ * 上传队列所有者——选完即上传（jobs 按 uuid 管理：取消 / 重试幂等）。
+ * transport 注入（合成关闭制：调试包的假传输全链零触网）。
  */
 class UploadQueueOwner(
     private val scope: kotlinx.coroutines.CoroutineScope,
@@ -320,21 +529,24 @@ class UploadQueueOwner(
 ) {
     private val jobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
-    /** 选图入口：入列即启动（幂等：同 uuid 不重入） */
+    /** 选图入口：入列即启动（幂等：同 uuid 不重入）。同一个队列里视频最多一段 */
     fun enqueue(task: UploadTaskItem) {
         if (tasks.any { it.uuid == task.uuid }) return
+        if (task.kind == UploadKind.VIDEO && tasks.any { it.kind == UploadKind.VIDEO }) return
+        if (task.kind == UploadKind.IMAGE && tasks.count { it.kind == UploadKind.IMAGE } >= MAX_IMAGES) return
         tasks.add(task)
-        start(task.uuid)
+        retry(task.uuid)
     }
 
-    /** FAILED 重试 / WAITING 手动补启（RUNNING/UPLOADED 幂等跳过） */
+    /** FAILED 重试 / WAITING 手动补启（RUNNING/UPLOADED 且编号齐全的幂等跳过） */
     fun retry(uuid: String) {
         val t = tasks.firstOrNull { it.uuid == uuid } ?: return
-        if (t.state == UploadState.RUNNING || t.state == UploadState.UPLOADED) return
+        if (t.state == UploadState.RUNNING || t.usable) return
         jobs[uuid]?.cancel()
         jobs[uuid] = scope.launch {
-            io.github.deserthouse.sdgun.feature.thread.UploadQueueLogic.runTask(
-                t, transport,
+            UploadQueueLogic.runTask(
+                t.copy(state = UploadState.WAITING),
+                transport,
                 { upd -> val idx = tasks.indexOfFirst { it.uuid == upd.uuid }; if (idx >= 0) tasks[idx] = upd },
                 { pct -> updateMessage(uuid, "$pct%") },
             )
@@ -342,9 +554,12 @@ class UploadQueueOwner(
         }
     }
 
-    private fun start(uuid: String) = retry(uuid)
+    /** 队列里还有没上传完的任务时把它们启动起来（页面重建后恢复的任务） */
+    fun startPending() {
+        tasks.filter { it.state == UploadState.WAITING || it.state == UploadState.FAILED }.forEach { retry(it.uuid) }
+    }
 
-    /** 移除（在途先取消——离开面板/删除资源零迟到回填） */
+    /** 移除（在途先取消——离开面板 / 删除资源零迟到回填） */
     fun remove(uuid: String) {
         jobs[uuid]?.cancel()
         jobs.remove(uuid)
@@ -361,22 +576,30 @@ class UploadQueueOwner(
         if (idx >= 0) tasks[idx] = tasks[idx].copy(message = msg)
     }
 
-    /** 发布门：非空阻塞原因（null=可发布）——WAITING/FAILED 双层拦截（S02 关闭门） */
+    /** 发布门：非空阻塞原因（null=可发布）——等待 / 在途 / 失败 / 编号不全的都拦 */
     fun blockedReason(): String? {
         val waiting = tasks.count { it.state == UploadState.WAITING }
         val running = tasks.count { it.state == UploadState.RUNNING }
         val failed = tasks.count { it.state == UploadState.FAILED }
+        val incomplete = tasks.count { it.state == UploadState.UPLOADED && !it.usable }
         return when {
-            running > 0 -> "附件传输进行中（$running 张），请等待或移除附件"
-            failed > 0 -> "有 $failed 张附件上传失败，请重试或移除后再发布"
-            waiting > 0 -> "有 $waiting 张附件待上传，请稍候或移除"
+            running > 0 -> "有 $running 个文件上传进行中，请等待或移除"
+            failed > 0 -> "有 $failed 个文件上传失败，请重试或移除后再发布"
+            waiting > 0 -> "有 $waiting 个文件还没开始上传，请稍候或移除"
+            incomplete > 0 -> "有 $incomplete 个文件没拿到附件编号，请移除后重新选择"
             else -> null
         }
+    }
+
+    companion object {
+        /** 一帖最多带几张图（官方选图入口的上限） */
+        const val MAX_IMAGES = 9
     }
 }
 
 /**
  * 发帖底部表单。提交链路：validate → onSubmit(form)（调用方接 MutationRunner）。
+ * A-12：正文里可以插表情代码（预览时显示成图），可以选图、选视频；预览按发出去的样子渲染。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -389,34 +612,60 @@ fun ThreadPostSheet(
     initialContent: String = "",
     onDraftChange: ((String, String) -> Unit)? = null,
     onDismiss: () -> Unit,
-    /** Q3：typeId 参数贯通（threadAdd type_id；jadx toPost 同构） */
+    /** typeId 参数贯通（threadAdd type_id） */
     onSubmit: (title: String, content: String, typeId: Int?) -> Unit,
-    /** Q3：分类 chips（threadAddColumnInfoV2 data.types；空=板块无分类不显示） */
+    /** 分类 chips（threadAddColumnInfoV2 的 types；空=板块没有分类不显示） */
     postTypes: List<Pair<Int, String>> = emptyList(),
-    /** Q3：column-info 就绪门——false 时禁发布（circle_id 必须经服务端换取，fid≠circle_id） */
+    /** 这个板块必须选分类（threadAddColumnInfoV2 的 type_require） */
+    typeRequire: Boolean = false,
+    /** 板块的发帖说明（threadAddColumnInfoV2 的 publish_tips_text）；null=没有可显示的 */
+    publishTips: String? = null,
+    /** 这个账号能不能发视频（threadAddColumnInfoV2 的 video_config.is_open）；没说 = 能 */
+    videoOpen: Boolean = true,
+    /** circle_id 就绪门——false 时禁发布（它取自板块树，fid ≠ circle_id） */
     circleIdReady: Boolean = true,
-    /** Q3：column-info 拉取失败提示+重试（板块页 onPostThread 打开时触发拉取） */
+    /** 板块参数拉取失败提示 + 重试 */
     columnInfoError: String? = null,
     onRetryColumnInfo: () -> Unit = {},
     onPickImages: () -> Unit = {},
+    /** 选视频（A-12） */
+    onPickVideo: () -> Unit = {},
     onRetryUpload: (UploadTaskItem) -> Unit = {},
     onRemoveUpload: (UploadTaskItem) -> Unit = {},
     onLogin: (() -> Unit)? = null,
-    /** A3-4/X4：@ 选择器入口 */
+    /** @ 选择器入口 */
     onShowUserPicker: (() -> Unit)? = null,
     pendingMentions: List<Pair<Long, String>> = emptyList(),
+    /** @ 选了人之后要插进正文的那一下（官方的 @ 选择器会把「@名字 」写进输入框）；表单消费后经 onMentionConsumed 清掉 */
+    insertMention: Pair<Long, String>? = null,
+    onMentionConsumed: () -> Unit = {},
     uploadTasks: List<UploadTaskItem> = emptyList(),
 ) {
     var title by remember { mutableStateOf(initialTitle) }
-    var content by remember { mutableStateOf(initialContent) }
+    // 正文用 TextFieldValue：插表情时要知道光标在哪
+    var content by remember { mutableStateOf(TextFieldValue(initialContent)) }
     val localError = remember { mutableStateOf<String?>(null) }
     var selectedTypeId by remember(postTypes) { mutableStateOf<Int?>(null) }
     var preview by remember { mutableStateOf(false) }
-    // Q3（S03 同款）：Unknown 核对门——首次 Unknown 禁直发重试，显式核对后放行一次
+    var showFaces by rememberSaveable { mutableStateOf(false) }
+    // Unknown 核对门——首次 Unknown 禁直发重试，显式核对后放行一次
     var unknownAcked by remember { mutableStateOf(false) }
     if (mutationState !is MutationState.OutcomeUnknown) unknownAcked = false
-    // R2/A3-4：草稿自动保存（title/content 任一变化即落盘）
-    fun pushDraft() { onDraftChange?.invoke(title, content) }
+    // 本地校验提示只在点「发布」的那一刻成立：标题、正文、分类或上传列表一变就清掉
+    // （选完分类，上一条「请先选一个分类」还留在底下，像是没选上）
+    androidx.compose.runtime.LaunchedEffect(
+        title, content.text, selectedTypeId, uploadTasks.map { it.uuid to it.state },
+    ) {
+        localError.value = null
+    }
+
+    fun pushDraft() { onDraftChange?.invoke(title, content.text) }
+    androidx.compose.runtime.LaunchedEffect(insertMention) {
+        val m = insertMention ?: return@LaunchedEffect
+        content = insertAtCursor(content, "@${m.second} ")
+        pushDraft()
+        onMentionConsumed()
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -424,8 +673,7 @@ fun ThreadPostSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                // 装机取证修正（Q3）：Q3 增高表单后发布钮被压进手势条区
-                // （bounds y2355-2400，tap 落导航条）——导航栏避让+底部余量
+                // 装机取证修正：增高后的表单，发布钮会被压进手势条区——导航栏避让 + 底部余量
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -435,7 +683,7 @@ fun ThreadPostSheet(
                 style = MaterialTheme.typography.titleMedium,
             )
             if (!authed) {
-                // N5/V03（A31）：游客给可执行下一步——登录 CTA（表单内容已自动保存，登录回来恢复）
+                // 游客给可执行下一步——登录 CTA（表单内容已自动保存，登录回来恢复）
                 Column {
                     Text(
                         "登录后即可发布（当前输入已自动保存）",
@@ -447,21 +695,31 @@ fun ThreadPostSheet(
                     }
                 }
             }
+            publishTips?.let { tips ->
+                Text(
+                    "版块说明：$tips",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                )
+            }
             OutlinedTextField(
                 value = title,
-                onValueChange = { title = it; onDraftChange?.invoke(title, content) },
+                onValueChange = { title = it; onDraftChange?.invoke(title, content.text) },
                 label = { Text("标题") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            // Q3：分类 chips（threadAddColumnInfoV2 data.types；jadx TypesBean id+name）
+            // 分类 chips
             if (postTypes.isNotEmpty()) {
-                Text("分类", style = MaterialTheme.typography.titleSmall)
+                Text(if (typeRequire) "分类（必选）" else "分类", style = MaterialTheme.typography.titleSmall)
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(
-                        listOf(-1 to "不选") + postTypes,
+                        (if (typeRequire) emptyList() else listOf(-1 to "不选")) + postTypes,
                         key = { "pt_${it.first}" },
                     ) { (id, name) ->
                         FilterChip(
@@ -472,102 +730,71 @@ fun ThreadPostSheet(
                     }
                 }
             }
-            // Q3：预览切换（编辑/预览双模式；预览=纯文本视图，不渲染 BBCode/HTML）
+            // 预览切换（编辑 / 预览；预览按发出去的样子渲染——表情成图、图片成缩略图）
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { preview = !preview }) {
                     Text(if (preview) "返回编辑" else "预览")
                 }
             }
             if (preview) {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            title.ifBlank { "（无标题）" },
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        selectedTypeId?.let { id ->
-                            Text(
-                                "分类：" + (postTypes.firstOrNull { it.first == id }?.second ?: "$id"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text(
-                            content.ifBlank { "（无正文）" },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        uploadTasks.filter { it.state == UploadState.UPLOADED }.forEach {
-                            Text(
-                                "[附件] ${it.name}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
+                PostPreview(
+                    title = title,
+                    typeName = selectedTypeId?.let { id -> postTypes.firstOrNull { it.first == id }?.second ?: "$id" },
+                    text = content.text,
+                    tasks = uploadTasks,
+                )
+            } else {
+                OutlinedTextField(
+                    value = content,
+                    onValueChange = { content = it; onDraftChange?.invoke(title, content.text) },
+                    label = { Text("正文") },
+                    minLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            // A3-4/X4：@ 钮行
-            if (onShowUserPicker != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+
+            // 工具行：@、表情、选图、选视频
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onShowUserPicker != null) {
                     TextButton(onClick = { onShowUserPicker() }) {
                         Text("@", style = MaterialTheme.typography.titleLarge)
                     }
-                    pendingMentions.forEach { (_, name) ->
-                        Text(
-                            "@$name ",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
                 }
-            }
-            if (preview) {
-                // preview mode renders a read-only Card (already handled above)
-            } else {
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it; onDraftChange?.invoke(title, content) },
-                label = { Text("正文") },
-                minLines = 4,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            }
-
-            // 附件队列（F16 前半）：选片入口 + 任务态（传输未接入=诚实失败可重试）
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("附件", style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { showFaces = !showFaces }) {
+                    Text(if (showFaces) "收起表情" else "表情")
+                }
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = onPickImages, enabled = authed) {
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Text("选图")
                 }
+                if (videoOpen) {
+                    TextButton(onClick = onPickVideo, enabled = authed) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text("选视频")
+                    }
+                }
+            }
+            pendingMentions.forEach { (_, name) ->
+                Text(
+                    "@$name",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (showFaces) {
+                SmileyPanel(onPick = { name ->
+                    content = insertAtCursor(content, Smilies.code(name))
+                    pushDraft()
+                })
+            }
+
+            // 图片与视频：任务态（等待 / 进度 / 已上传 / 失败可重试可移除）
+            if (uploadTasks.isNotEmpty()) {
+                Text("图片与视频", style = MaterialTheme.typography.titleSmall)
             }
             uploadTasks.forEach { t ->
-                ListItem(
-                    leadingContent = {
-                        when (t.state) {
-                            UploadState.RUNNING -> CircularProgressIndicator(
-                                Modifier.height(18.dp))
-                            UploadState.FAILED -> Text("!", color = MaterialTheme.colorScheme.error)
-                            UploadState.WAITING -> Text("·")
-                            UploadState.UPLOADED -> Text(
-                                "已上传", color = MaterialTheme.colorScheme.primary)
-                        }
-                    },
-                    headlineContent = { Text(t.name, maxLines = 1) },
-                    supportingContent = { t.message?.let { Text(it) } },
-                    trailingContent = {
-                        Row {
-                            if (t.state == UploadState.FAILED) {
-                                TextButton(onClick = { onRetryUpload(t) }) { Text("重试") }
-                            }
-                            TextButton(onClick = { onRemoveUpload(t) }) { Text("移除") }
-                        }
-                    },
-                )
+                UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
             }
 
             localError.value?.let {
@@ -606,28 +833,24 @@ fun ThreadPostSheet(
                 )
                 else -> {}
             }
+            val hasMedia = uploadTasks.any { it.usable }
             Button(
                 onClick = {
                     localError.value = when {
                         title.isBlank() -> "请填写标题"
-                        content.isBlank() -> "请填写正文"
-                        // WP4-A/S02：双层门（RUNNING/WAITING/FAILED 全拦+显因；移除后才继续）
-                        uploadTasks.any { it.state == UploadState.RUNNING } ->
-                            "附件传输进行中，请等待或移除附件"
-                        uploadTasks.any { it.state == UploadState.WAITING } ->
-                            "有 ${uploadTasks.count { it.state == UploadState.WAITING }} 张附件待上传，请稍候或移除"
-                        uploadTasks.any { it.state == UploadState.FAILED } ->
-                            "有 ${uploadTasks.count { it.state == UploadState.FAILED }} 张附件上传失败，请重试或移除后再发布"
-                        else -> null
+                        content.text.isBlank() && !hasMedia -> "请写点内容，或者加一张图"
+                        // 版块要求必选分类
+                        typeRequire && selectedTypeId == null -> "请先选一个分类"
+                        else -> uploadBlockedReason(uploadTasks)
                     }
-                    if (localError.value == null) onSubmit(title.trim(), content, selectedTypeId)
+                    if (localError.value == null) onSubmit(title.trim(), content.text, selectedTypeId)
                 },
                 enabled = !submitting && authed && circleIdReady &&
                     (mutationState !is MutationState.OutcomeUnknown || unknownAcked),
                 modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
                 if (submitting) {
-                    CircularProgressIndicator(Modifier.height(22.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                 } else {
                     Text(
                         when {
@@ -639,10 +862,51 @@ fun ThreadPostSheet(
                 }
             }
             Text(
-                "真实提交走官方同源端点（threadAdd）；结果未知时绝不自动重发。",
+                "提交后如果没有拿到结果，不会自动重发——请先回板块看看是不是已经发出去了。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
+}
+
+/** 预览：按发出去的样子——标题、分类、正文（表情是图、空行留白）、图片缩略图、视频 */
+@Composable
+private fun PostPreview(title: String, typeName: String?, text: String, tasks: List<UploadTaskItem>) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                title.ifBlank { "（无标题）" },
+                style = MaterialTheme.typography.titleMedium,
+            )
+            typeName?.let { Text("分类：$it", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (text.isBlank() && tasks.none { it.usable }) {
+                Text("（无正文）", style = MaterialTheme.typography.bodyMedium)
+            }
+            // 正文：按行拆开，每行里的表情代码显示成小图
+            val lines = remember(text) { text.split("\n") }
+            lines.forEachIndexed { i, line ->
+                if (line.isBlank()) {
+                    if (i != 0 && i != lines.lastIndex) Spacer(Modifier.height(8.dp))
+                } else {
+                    RichText(Smilies.previewBlocks(line, "pv${i}_"))
+                }
+            }
+            tasks.filter { it.usable && it.kind == UploadKind.IMAGE }.forEach { t ->
+                LocalThumb(uri = t.uri, size = 160.dp, label = "帖子图片")
+            }
+            tasks.filter { it.usable && it.kind == UploadKind.VIDEO }.forEach { t ->
+                LocalThumb(uri = t.uri, video = true, size = 160.dp, label = "帖子视频")
+            }
+        }
+    }
+}
+
+/** 在光标处（选中的字会被替换）插入一段文字，光标落到插入的内容之后 */
+fun insertAtCursor(value: TextFieldValue, piece: String): TextFieldValue {
+    val start = value.selection.min.coerceIn(0, value.text.length)
+    val end = value.selection.max.coerceIn(0, value.text.length)
+    val text = value.text.substring(0, start) + piece + value.text.substring(end)
+    return TextFieldValue(text, selection = androidx.compose.ui.text.TextRange(start + piece.length))
 }

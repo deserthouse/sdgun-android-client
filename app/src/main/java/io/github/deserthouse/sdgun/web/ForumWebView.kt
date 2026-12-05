@@ -83,6 +83,8 @@ class WebState {
     internal var pageThemeJs: String = ""
     /** onPageStarted 阶段的提前压暗脚本（组合层按当前主题色生成） */
     internal var earlyBgJs: String = ""
+    /** 导航提交后立刻注入的页面脚本（定义 + 轮询到页面锚点出现就应用）：主题、相册、裂图重试不再等整页加载完（2026-12-05） */
+    internal var earlyApplyJs: String = ""
 
     internal var pendingFileChooser: ValueCallback<Array<Uri>>? = null
 
@@ -247,6 +249,14 @@ fun createForumWebView(
                 }
                 // S-3：保留旧标题直到 onPageFinished 覆写，消除导航间标题闪烁
                 syncNavigationState(view, url)
+                webLog("started gen=${state.navGeneration}")
+            }
+
+            /** 取证日志（2026-12-06）：页面加载各回调的先后。列表增强（EnrichBridge）的结果按导航代次决定回填还是丢弃，
+             *  只看增强那头的日志分不清是「代次在请求之后又动了」还是别的；这里每个回调留一行，时序能对上。
+             *  只记代次和开关状态，不记地址 */
+            private fun webLog(s: String) {
+                runCatching { android.util.Log.d("SdWeb", s) }
             }
 
             /** 导航状态收口（A-02）：URL/错误态/代次统一在这里更新，
@@ -262,16 +272,28 @@ fun createForumWebView(
                 }
             }
 
+            /** 导航一提交就把页面脚本放进去（2026-12-05）：图多的帖子在慢网络下一两分钟都「加载不完」，
+             *  此前这段时间里主题没生效、点图片没反应。脚本自己轮询到页面锚点出现才应用；
+             *  onPageFinished 照旧再注入一次，两处幂等 */
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                webLog("commit visible gen=${state.navGeneration} theme=${state.webThemeEnabled}")
+                if (state.webThemeEnabled && state.earlyApplyJs.isNotEmpty()) {
+                    view.evaluateJavascript(state.earlyApplyJs, null)
+                }
+            }
+
             /** 同文档导航（pushState/replaceState/历史跳转）：帖子页无限翻页走这里，
              *  只更新 URL 与代次——AJAX 导航不重置错误态（页面没重载）。 */
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 if (url != null) {
                     state.navGeneration++
                     state.currentUrl = url
+                    webLog("visited history gen=${state.navGeneration} reload=$isReload")
                 }
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
+                webLog("finished gen=${state.navGeneration} theme=${state.webThemeEnabled}")
                 state.title = view.title.orEmpty()
                 if (state.webThemeEnabled && state.pageThemeJs.isNotEmpty()) {
                     view.evaluateJavascript(state.pageThemeJs, null)

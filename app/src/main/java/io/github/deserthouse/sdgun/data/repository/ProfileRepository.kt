@@ -200,6 +200,57 @@ object ProfileRepository {
     const val USER_MESSAGE_LIST = "https://mag1.sdgun.net/mag/user/v1/UserNotify/userMessageList"
     /** R3/A4-4：通知历史（C4-1 静态取证 v3 路径，POST query p 分页；read-may-mutate 披露） */
     const val NOTIFY_LIST_V3 = "https://mag1.sdgun.net/mag/user/v3/UserNotify/notifyList"
+    /** A-09：未读角标的来源（官方底栏用的就是 v3 这一个，jadx IndexTabActivity.updateUnreadLabel） */
+    const val NOTIFY_INDEX_V3 = "https://mag1.sdgun.net/mag/user/v3/UserNotify/userNotifyIndex"
+
+    /** A-09：未读。[count]=各通知分类未读数之和（at / focus / applaud / comment / chat …）；[hasLetter]=有未读私信 */
+    data class Unread(val count: Int, val hasLetter: Boolean)
+
+    /**
+     * 解析 v3 userNotifyIndex（纯函数，JVM 可测）。2026-12-05 只读探针实测的形态：
+     * `data.notifyList[]` 每项 `{code, count, content, create_time, create_time_str}`，`data.has_letter` 是布尔。
+     * 拒绝 / 形态不对返回 null——调用方保持上次的值，不把「取不到」当成 0。
+     */
+    fun parseUnread(json: String): Unread? {
+        return try {
+            val obj = JSONObject(json)
+            val success = obj.opt("success")
+            if (success !is Boolean || !success) return null
+            val d = obj.optJSONObject("data") ?: return null
+            var sum = 0L
+            d.optJSONArray("notifyList")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    sum += when (val c = arr.optJSONObject(i)?.opt("count")) {
+                        is Number -> c.toLong()
+                        is String -> c.trim().toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                }
+            }
+            Unread(
+                count = sum.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+                hasLetter = when (val h = d.opt("has_letter")) {
+                    is Boolean -> h
+                    is Number -> h.toInt() != 0
+                    is String -> h == "true" || h == "1"
+                    else -> false
+                },
+            )
+        } catch (e: Exception) { null }
+    }
+
+    /** 未读数（POST，不带参数）。⚠️ 读取可能标记已读（消息族统一披露）；本端只读它算角标，不做真实账号的自动化 */
+    suspend fun fetchUnread(token: String): PrivateResult<Unread> =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank()) return@withContext PrivateResult.Failed
+            val body = post(NOTIFY_INDEX_V3, token) ?: return@withContext PrivateResult.Failed
+            if (isAuthRejected(body)) return@withContext PrivateResult.AuthExpired
+            val u = parseUnread(body) ?: return@withContext PrivateResult.Failed
+            PrivateResult.Ok(u)
+        }
+
+    private fun post(url: String, token: String): String? =
+        postForm(url, token, "")
 
     data class UserProfile(
         val userId: Long,
@@ -289,11 +340,16 @@ object ProfileRepository {
                 val name = o.optString("user_name", o.optString("name"))
                 if (uid <= 0) return@mapNotNull null
                 PersonItem(userId = uid, name = name,
-                    head = o.optString("user_head").takeIf { it.startsWith("http") },
+                    // A-10：用户搜索（userSearch）的头像键是 head（2026-11-05 真数据实采）；粉丝 / 关注等列表是 user_head。两种都认
+                    head = firstHttp(o, "user_head", "head", "avatar"),
                     extra = o.optString("time").takeIf { it.isNotBlank() })
             }
         } catch (e: Exception) { null }
     }
+
+    /** 行里第一个是 http 地址的头像字段；都没有 = null */
+    private fun firstHttp(o: JSONObject, vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { k -> o.optString(k).takeIf { it.startsWith("http") } }
 
     /** R1（A2-1）收藏行（userCollectList：id/title/pic/catName/key/link/createTimeStr/name） */
     data class CollectRow(
@@ -614,4 +670,223 @@ object ProfileRepository {
                 } finally { conn.disconnect() }
             } catch (e: Exception) { null }
         }
+
+    // ── A-11（批 A1b）：我的回复 / 改签名 / 改头像 ──
+
+    /** 「我的回复」（jadx API.User.replyList；行形态 = 2026-12-05 只读探针实测） */
+    const val MY_REPLIES = "https://mag1.sdgun.net/mag/user/v1/User/userReplyList"
+    const val UPDATE_USER = "https://mag1.sdgun.net/mag/user/v4/User/updateUser"
+    const val CHANGE_HEAD = "https://mag1.sdgun.net/mag/user/v1/user/changUserHead"
+
+    /**
+     * 我的一条回复。[pid]=这条回复自己的楼层号（接口的 `id`，也是 link 里的 reply_id）；
+     * [lead]=回复开头的 @某人（接口 `reply_info`），[text]=回复正文（`reply_content`）——这两个是纯文本，
+     * 照原样用；[pics]=回复带的图；[excerpt]=所回帖子的摘要（接口 `content`，是 HTML 片段，这里已经去掉标签）；
+     * [timeText]=接口给的「11-25」这类日期串。
+     * （2026-12-05 只读探针实测 17 行：reply_info / reply_content 没有标签也没有实体；content 里只有 img 标签。）
+     */
+    data class MyReplyRow(
+        val pid: Long,
+        val tid: Long,
+        val forumName: String?,
+        val timeText: String?,
+        val lead: String?,
+        val text: String,
+        val pics: List<String>,
+        val excerpt: String?,
+    )
+
+    /**
+     * 解析 userReplyList（S05 口径：null=失败 / 拒绝 / 未知信封，空列表=合法空）。
+     * 没有 tid 的行丢掉（点了没处去）。
+     */
+    fun parseMyReplies(json: String): List<MyReplyRow>? {
+        return try {
+            val obj = JSONObject(json)
+            val success = obj.opt("success")
+            if (success !is Boolean || !success) return null
+            val arr = obj.optJSONArray("list") ?: return null
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val tid = o.optString("tid").toLongOrNull() ?: return@mapNotNull null
+                if (tid <= 0) return@mapNotNull null
+                MyReplyRow(
+                    pid = o.optString("id").toLongOrNull() ?: 0L,
+                    tid = tid,
+                    forumName = o.optString("forumname").takeIf { it.isNotBlank() && it != "null" },
+                    timeText = o.optString("pubdate").takeIf { it.isNotBlank() && it != "null" },
+                    lead = o.optString("reply_info").takeIf { it.isNotBlank() && it != "null" },
+                    text = o.optString("reply_content"),
+                    pics = o.optJSONArray("pic_arr")?.let { pa ->
+                        (0 until pa.length()).mapNotNull { j ->
+                            pa.optJSONObject(j)?.optString("tburl")?.takeIf { it.startsWith("http") }
+                                ?: pa.optJSONObject(j)?.optString("url")?.takeIf { it.startsWith("http") }
+                        }
+                    } ?: emptyList(),
+                    excerpt = o.optString("content").takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { plainExcerpt(it) }?.takeIf { it.isNotBlank() },
+                )
+            }
+        } catch (e: Exception) { null }
+    }
+
+    /** 所回帖的摘要（HTML 片段）去掉标签：表情图写成「[表情]」，其余标签直接去掉，实体还原 */
+    fun plainExcerpt(html: String): String =
+        html.replace(Regex("<img[^>]*class=\"[^\"]*img-emoj[^\"]*\"[^>]*>"), "[表情]")
+            .replace(Regex("<[^>]*>"), "")
+            .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").trim()
+
+    suspend fun fetchMyReplies(token: String, page: Int): PrivateResult<List<MyReplyRow>> =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank()) return@withContext PrivateResult.Failed
+            val body = get("$MY_REPLIES?type=1&p=$page&step=20", token)
+                ?: return@withContext PrivateResult.Failed
+            if (isAuthRejected(body)) return@withContext PrivateResult.AuthExpired
+            val rows = parseMyReplies(body) ?: return@withContext PrivateResult.Failed
+            PrivateResult.Ok(rows)
+        }
+
+    /**
+     * 改签名的表单（纯函数，JVM 可测）：`params` = 加密后的 `{"sign": 文本}`、`user_id` = 自己的编号
+     * （jadx SimpleEditActivity.toNet：updateUser 分支 + commonJsonStr 里的 user_id）。
+     */
+    fun updateSignForm(uid: Long, sign: String, encrypt: (String) -> String): Map<String, String> = mapOf(
+        "params" to encrypt(JSONObject().put("sign", sign).toString()),
+        "user_id" to uid.toString(),
+    )
+
+    /**
+     * 改头像成功之后服务端给的：[head]=新头像地址，[effective]=马上生效。
+     * audit 为 "1" 时官方客户端当场换成新头像（UserInformationActivity.uploadPic），其余情况留着旧头像等审核。
+     */
+    data class AvatarChange(val head: String?, val effective: Boolean)
+
+    /** 改头像的应答（纯函数，JVM 可测）：data = 新头像地址；拒绝 / 未知信封 = null */
+    fun parseAvatarChange(body: String?): AvatarChange? {
+        if (body.isNullOrBlank()) return null
+        return try {
+            val obj = JSONObject(body)
+            val success = obj.opt("success")
+            if (success !is Boolean) return null
+            if (!success) return null
+            val d = obj.opt("data")
+            val head = when (d) {
+                is String -> d.takeIf { it.startsWith("http") }
+                else -> d?.let { (it as? JSONObject)?.optString("head") ?: (it as? JSONObject)?.optString("url") }
+                    ?.takeIf { x -> x.startsWith("http") }
+            }
+            AvatarChange(head, effective = "1" == obj.optString("audit"))
+        } catch (e: Exception) { null }
+    }
+
+    /**
+     * A-11：个人资料的写操作（改签名 / 改头像）。写面只做不测：真实实现按 jadx 契约写，验证止步合成矩阵。
+     * 调试包的假服务按分支直接给结果（Confirmed / Rejected / Unknown），零触网。
+     */
+    interface ProfileWriter {
+        suspend fun updateSign(token: String, uid: Long, sign: String): MutationResult
+        suspend fun changeAvatar(token: String, uid: Long, image: ByteArray, mime: String): MutationResult
+    }
+
+    class HttpProfileWriter : ProfileWriter {
+        override suspend fun updateSign(token: String, uid: Long, sign: String): MutationResult =
+            withContext(Dispatchers.IO) {
+                if (token.isBlank() || uid <= 0L) return@withContext MutationResult.Rejected(0, "请先登录")
+                val form = updateSignForm(uid, sign) { io.github.deserthouse.sdgun.core.network.SdApi.encryptParams(it) }
+                    .entries.joinToString("&") { (k, v) ->
+                        java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+                    }
+                // 连不上 / 没应答 = Unknown（保稿，不自动重发）；有状态码就按状态码和信封判
+                val raw = postFormRaw(UPDATE_USER, token, form) ?: return@withContext MutationResult.OutcomeUnknown
+                verdict(raw.first, raw.second)
+            }
+
+        override suspend fun changeAvatar(token: String, uid: Long, image: ByteArray, mime: String): MutationResult =
+            withContext(Dispatchers.IO) {
+                if (token.isBlank() || uid <= 0L) return@withContext MutationResult.Rejected(0, "请先登录")
+                val boundary = "sdgun" + java.util.UUID.randomUUID().toString().replace("-", "")
+                val body = io.github.deserthouse.sdgun.feature.thread.UploadMultipart.build(
+                    boundary, mapOf("user_id" to uid.toString()), "image", "avatar.jpg", image, mime,
+                )
+                try {
+                    val conn = URL(CHANGE_HEAD).openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.doOutput = true
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", magappxUa(token))
+                    conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    conn.setFixedLengthStreamingMode(body.size)
+                    try {
+                        conn.outputStream.use { it.write(body) }
+                        val code = conn.responseCode
+                        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                            ?.bufferedReader()?.readText()
+                        verdict(code, text)
+                    } finally { conn.disconnect() }
+                } catch (e: Exception) {
+                    MutationResult.OutcomeUnknown
+                }
+            }
+
+        /** 表单 POST，返回状态码与应答体（4xx / 5xx 的体在 errorStream 里也读出来）；连不上 = null */
+        private fun postFormRaw(url: String, token: String, form: String): Pair<Int, String?>? {
+            return try {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.connectTimeout = 12000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("User-Agent", magappxUa(token))
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                try {
+                    conn.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.readText()
+                    code to text
+                } finally { conn.disconnect() }
+            } catch (e: Exception) { null }
+        }
+
+        /** 信封判定（A28-02 同口径）；成功时 payload 里带新头像地址 */
+        private fun verdict(code: Int, text: String?): MutationResult =
+            when (val v = io.github.deserthouse.sdgun.core.mutation.MutationResponseAdapter.judge(code, text)) {
+                is io.github.deserthouse.sdgun.core.mutation.MutationVerdict.Confirmed ->
+                    MutationResult.Confirmed(v.detail, v.payload)
+                is io.github.deserthouse.sdgun.core.mutation.MutationVerdict.Rejected ->
+                    MutationResult.Rejected(v.code, v.msg)
+                io.github.deserthouse.sdgun.core.mutation.MutationVerdict.Unknown -> MutationResult.OutcomeUnknown
+            }
+    }
+
+    /**
+     * 调试包的假服务（合成关闭制，零触网）：confirm=成功（头像马上生效）/ audit=头像已提交、等审核 /
+     * reject=服务端拒绝 / timeout=结果未知。其余未知分支按 confirm 处理。
+     */
+    class FakeProfileWriter(private val branch: String) : ProfileWriter {
+        override suspend fun updateSign(token: String, uid: Long, sign: String): MutationResult {
+            kotlinx.coroutines.delay(400)
+            return when (branch) {
+                "reject" -> MutationResult.Rejected(403, "假服务：权限不足（模拟）")
+                "timeout" -> MutationResult.OutcomeUnknown
+                else -> MutationResult.Confirmed("假服务受理", sign)
+            }
+        }
+
+        override suspend fun changeAvatar(token: String, uid: Long, image: ByteArray, mime: String): MutationResult {
+            kotlinx.coroutines.delay(400)
+            return when (branch) {
+                "reject" -> MutationResult.Rejected(413, "假服务：图片过大（模拟）")
+                "timeout" -> MutationResult.OutcomeUnknown
+                // 官方 UserInformationActivity.uploadPic 的两种成功形态：audit=1 当场生效，没有 audit 等审核
+                "audit" -> MutationResult.Confirmed("假服务受理", "$FAKE_AVATAR_BODY}")
+                else -> MutationResult.Confirmed("假服务受理", "$FAKE_AVATAR_BODY,\"audit\":\"1\"}")
+            }
+        }
+    }
+
+    private const val FAKE_AVATAR_BODY =
+        "{\"success\":true,\"data\":\"https://bbs.sdgun.com.cn/data/attachment/common/d6/common_39_icon.jpg\""
 }

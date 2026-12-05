@@ -1,7 +1,6 @@
 package io.github.deserthouse.sdgun.feature.feed
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
@@ -34,7 +33,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.zIndex
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -173,10 +171,14 @@ private fun FocusFeed(
                     is UiState.Stale<*> -> s.stale as List<NewsItem>
                     else -> (s as UiState.Refreshing<List<NewsItem>>).stale
                 }
-                // 刷新失败的横幅浮在列表上方，不做列表的第 0 项（原因见 RetryBanner）；重试在途时先让位给下拉指示器
+                // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一张卡）；重试在途时先让位给下拉指示器
                 val staleMessage = (s as? UiState.Stale<*>)?.error?.takeIf { !refreshing }
-                Box {
-                    B1PullToRefresh(refreshing = refreshing, onRefresh = onRetry) {
+                Column(Modifier.fillMaxSize()) {
+                    io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(staleMessage, onRetry)
+                    B1PullToRefresh(
+                        refreshing = refreshing, onRefresh = onRetry,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    ) {
                         FeedList(
                             items = items,
                             appendError = appendError,
@@ -184,12 +186,6 @@ private fun FocusFeed(
                             padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
                             onOpenAuthor = onOpenAuthor, listState = listState,
-                        )
-                    }
-                    if (staleMessage != null) {
-                        io.github.deserthouse.sdgun.core.designsystem.RetryBanner(
-                            staleMessage, onRetry = onRetry,
-                            modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
                         )
                     }
                 }

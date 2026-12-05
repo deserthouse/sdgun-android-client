@@ -8,16 +8,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * 失败横幅：一句话说明什么失败了，右边「重试」按原意图再来一次。
+ * 失败提示：一句话说明什么失败了，右边「重试」按原意图再来一次。
  *
- * 刷新失败的横幅要浮在列表上方（[overlay] 的用法：`Modifier.align(Alignment.TopCenter)`），不要做成列表的第 0 项——
- * 列表按 key 记着「第一张卡是第一位」，横幅插进去之后会被顶到视口上方，下拉失败后什么都看不到（2026-12-03 av19 实测）。
- * 列表尾部的追加失败行不挪动任何条目，照旧放在列表里。
+ * 列表尾部的追加失败行照旧放在列表里（不挪动任何条目）；刷新失败的提示用 [PinnedRetryBanner] 放在列表上方。
+ * 两种都不要做成列表的第 0 项：列表按 key 记着「第一张卡是第一位」，提示插进去之后会被顶到视口上方，
+ * 下拉失败后什么都看不到（2026-12-03 av19 实测）。
  */
 @Composable
 fun RetryBanner(text: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
@@ -39,5 +43,19 @@ fun RetryBanner(text: String, onRetry: () -> Unit, modifier: Modifier = Modifier
             )
             TextButton(onClick = onRetry) { Text("重试") }
         }
+    }
+}
+
+/**
+ * 刷新失败的提示，放在列表上方、占一行高度：出现时列表整体下移，不盖住第一张卡 / 第一行。
+ * （2026-12-05 之前它是浮在列表上的横幅，会盖住首卡封面的上沿——读失败态的截图时看到的。）
+ * [message] 为 null 时不显示；收起的动画期间文字还在（记着上一条提示，不会先空一下再消失）。
+ */
+@Composable
+fun PinnedRetryBanner(message: String?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    var last by remember { mutableStateOf("") }
+    if (message != null) last = message
+    androidx.compose.animation.AnimatedVisibility(visible = message != null, modifier = modifier) {
+        RetryBanner(last, onRetry)
     }
 }

@@ -102,7 +102,21 @@ object ThemeInjector {
     fun applyCall(scheme: ColorScheme): String =
         "if (window.SDG_APPLY) SDG_APPLY(" + jsString(variableCss(scheme)) + ", true);"
 
-    /** 移除调用（注入开关关闭时） */
+    /** 提前生效（2026-12-05）：页面脚本此前只在 onPageFinished 注入——整页加载完才算数。图多的帖子
+     *  （实测 60 张动图的那一帖，冷缓存）在模拟器上要 130 秒才「加载完」，这期间主题、相册、裂图重试全都不在，
+     *  点图片没有反应。导航一提交就把脚本放进去，页面自己的锚点一出现就应用：SDG_APPLY 在锚点出现前返回
+     *  SKIP，所以轮询到 SDG_ACTIVE 为真为止（每 120 毫秒一次，最多 30 秒；开关被关掉就停，见 removeCall）。
+     *  onPageFinished 照旧再注入一次，两处幂等（inject.js 首行的守卫）。 */
+    fun earlyApplyScript(context: Context? = null, scheme: ColorScheme): String =
+        // 行首的分号不能省：inject.js 末尾没有分号，紧跟着一个以括号开头的表达式会被接成「调用前一个 IIFE 的返回值」，
+        // 整段脚本在定义完之后就抛异常，轮询根本跑不起来（2026-12-05 上机探针抓到：SDG_APPLY 有了，SDG_ACTIVE 一直是 false）
+        applyScript(context) + "\n;(function(){ if (!window.SDG_APPLY || window.SDG_ACTIVE) return;" +
+            "var n = 0; var t = setInterval(function () {" +
+            "if (window.SDG_APPLY_OFF || window.SDG_ACTIVE || ++n > 250) { clearInterval(t); return; }" +
+            "try { " + applyCall(scheme) + " } catch (e) { clearInterval(t); } }, 120); })()"
+
+    /** 移除调用（注入开关关闭时）。先立标记：导航提交后放进页面的那份轮询脚本见到它就停，
+     *  不会在用户关掉开关之后又把页面脚本应用回去（AV-08 迟到写回的同一个道理） */
     fun removeCall(): String =
-        "if (window.SDG_APPLY) SDG_APPLY(null, false);"
+        "window.SDG_APPLY_OFF = true; if (window.SDG_APPLY) SDG_APPLY(null, false);"
 }

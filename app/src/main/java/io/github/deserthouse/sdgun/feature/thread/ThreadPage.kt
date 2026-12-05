@@ -105,6 +105,8 @@ fun ThreadPage(
     onReply: () -> Unit,
     /** A-2（AD02）：点楼主或楼层作者的头像、名字，进这位作者的资料页 */
     onOpenUser: (Long) -> Unit = {},
+    /** A-07：点主楼头的板块名，进这个帖子所在的板块 */
+    onOpenBoard: (fid: Long, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     // 图片查看器自持（A70-04）：任何内容图点击即开，关闭/Back 都回原位。
@@ -307,6 +309,7 @@ fun ThreadPage(
                             },
                             onReport = { onReport(op.pid.toString()) },
                             onOpenUser = onOpenUser,
+                            onOpenBoard = onOpenBoard,
                         )
                     }
                     // A0-5：文字与表情合成段落行内排，其余块各自渲染
@@ -506,9 +509,22 @@ private fun OpHeader(
     onShare: () -> Unit = {},
     onReport: () -> Unit = {},
     onOpenUser: (Long) -> Unit = {},
+    onOpenBoard: (fid: Long, name: String) -> Unit = { _, _ -> },
 ) {
     Column(Modifier.padding(16.dp)) {
         Text(op.title, style = MaterialTheme.typography.titleLarge)
+        // A-07：标题下面是所在板块的名字，点一下进板块（官方在这一行放「板块名 + 阅读数」）；
+        // 没有板块名的帖子（被删 / 数据不全）不留空行
+        op.forumName?.takeIf { it.isNotBlank() && op.fid > 0 }?.let { name ->
+            Text(
+                name,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clickable { onOpenBoard(op.fid, name) },
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             // A-2（AD02）：楼主的头像和名字都能点，进资料页；没有作者编号的（匿名）不可点

@@ -55,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.BoardListRepository
 
@@ -97,14 +96,20 @@ fun BoardPage(
     // 最后一行总能滚到按钮之外。A-22：收起状态随返回栈保存——列表位置保住了，按钮的状态也要对得上
     val fabGuard = remember { FabScrollGuard() }
     var fabHidden by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // 只有真的在滚动时才更新收起状态。从帖子返回时守卫是新建的（它不知道之前收起了），列表位置一恢复就会
+    // 读出来一次「没在滚动」的位置——拿它去写状态的话，保存下来的「已收起」会被冲掉，按钮重新出现（2026-12-04 实测）
     LaunchedEffect(listState) {
         snapshotFlow {
             Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.isScrollInProgress)
         }.collect { (index, offset, scrolling) ->
             fabGuard.onScroll(index, offset, scrolling)
-            fabHidden = fabGuard.hidden
+            if (scrolling) fabHidden = fabGuard.hidden
         }
     }
+    // 发帖按钮只在列表有内容（或确实没有帖子）的几种状态下显示：加载中、取失败、需要登录的页面上留着它没有意义
+    // （断网冷进板块时失败页上一直有一个「发帖」——读失败态的截图时看到的）
+    val listHasContent = state is UiState.Data<*> || state is UiState.Empty ||
+        state is UiState.Stale<*> || state is UiState.Refreshing<*>
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -132,7 +137,7 @@ fun BoardPage(
         floatingActionButton = {
             if (onPostThread != null) {
                 AnimatedVisibility(
-                    visible = !fabHidden,
+                    visible = !fabHidden && listHasContent,
                     enter = scaleIn() + fadeIn(),
                     exit = scaleOut() + fadeOut(),
                 ) {
@@ -196,23 +201,21 @@ fun BoardPage(
                         is UiState.Refreshing<*> -> state.stale as BoardListRepository.PageResult
                         else -> (state as UiState.Stale<*>).stale as BoardListRepository.PageResult
                     }
-                    // 刷新失败的横幅浮在列表上方，不做列表的第 0 项（原因见 RetryBanner）
+                    // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一行）；横幅带「重试」
                     val staleMessage = (state as? UiState.Stale<*>)?.error
-                    Box {
+                    Column(Modifier.fillMaxSize()) {
+                        io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
+                            staleMessage, onRetry = { onRefresh?.invoke() },
+                        )
                         io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },
+                            modifier = Modifier.fillMaxWidth().weight(1f),
                         ) {
                             BoardRowsList(
                                 pr, onOpenThread, onLoadMore, listState, onOpenAuthor,
                                 isLoadingMore = isLoadingMore,
                                 appendError = appendError,
-                            )
-                        }
-                        if (staleMessage != null) {
-                            io.github.deserthouse.sdgun.core.designsystem.RetryBanner(
-                                staleMessage, onRetry = { onRefresh?.invoke() },
-                                modifier = Modifier.align(Alignment.TopCenter).zIndex(1f),
                             )
                         }
                     }

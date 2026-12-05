@@ -33,6 +33,13 @@ class EnrichBridge(
         pool.shutdown()
     }
 
+    /** 取证日志（2026-12-06）：一键套件第十轮里 av04 红过一回——板块页的增强回填两分钟没下来，
+     *  事后查不出是取数失败、结果被丢弃、还是页面没加载完（这条路上原来一行日志都没有）。
+     *  现在请求、取数、回填或丢弃的原因各留一行；logcat 过滤 SdEnrich / SdWeb 就能还原时序 */
+    private fun log(s: String) {
+        runCatching { android.util.Log.d("SdEnrich", s) }
+    }
+
     @JavascriptInterface
     fun enrich(payload: String?, themeEnabled: Boolean, pageUrl: String?) {
         val req = parseRequest(payload) ?: return
@@ -42,12 +49,24 @@ class EnrichBridge(
         // 销毁 / 代次已变（页面切换或重载）/ 主题已关 / 页面 URL 已变，一律丢弃旧结果。
         val gen = state.navGeneration
         val deliver: (Map<Long, ThreadSummary>) -> Unit = deliver@{ matched ->
-            if (matched.isEmpty()) return@deliver
+            if (matched.isEmpty()) {
+                log("nothing to deliver fid=${req.fid} gen=$gen")
+                return@deliver
+            }
             val payloadOut = buildEnrichJson(matched)
             main.post {
-                if (state.destroyed || state.navGeneration != gen ||
-                    !state.webThemeEnabled || state.currentUrl != page
-                ) return@post
+                val why = when {
+                    state.destroyed -> "destroyed"
+                    state.navGeneration != gen -> "generation moved ${state.navGeneration} != $gen"
+                    !state.webThemeEnabled -> "theme off"
+                    state.currentUrl != page -> "page url changed"
+                    else -> ""
+                }
+                if (why.isNotEmpty()) {
+                    log("drop fid=${req.fid} n=${matched.size} gen=$gen: $why")
+                    return@post
+                }
+                log("deliver fid=${req.fid} n=${matched.size} gen=$gen")
                 evaluateOnUi("if (window.SDG_ENRICH_APPLY) SDG_ENRICH_APPLY($payloadOut)")
             }
         }
@@ -61,9 +80,12 @@ class EnrichBridge(
                 false
             }
         }
+        log("request fid=${req.fid} tids=${req.tids.size} gen=$gen ${if (isLeader) "leader" else "joins in-flight"}")
         if (!isLeader) return
         pool.execute {
-            val result = runCatching { loadMatches(req) }.getOrDefault(emptyMap())
+            val result = runCatching { loadMatches(req) }
+                .onFailure { log("load threw fid=${req.fid}: $it") }
+                .getOrDefault(emptyMap())
             val waiters = synchronized(inFlight) { inFlight.remove(req.fid) } ?: emptyList()
             waiters.forEach { it(result) }
         }
@@ -74,20 +96,28 @@ class EnrichBridge(
         val cached = ForumRepository.cached(req.fid)
         val allHit = cached != null && req.tids.all { cached.containsKey(it) }
         val merged = HashMap(cached ?: emptyMap())
+        log("load fid=${req.fid} cached=${cached?.size ?: 0} allHit=$allHit")
         if (!allHit) {
             val startPage = if (cached != null) 2 else 1
             for (url in ForumRepository.pageUrls(req.fid, startPage, ForumRepository.MAX_PAGES_PER_REQUEST)) {
-                val body = fetch(url) ?: break
+                val body = fetch(url)
+                if (body == null) {
+                    log("fetch failed fid=${req.fid} $url")
+                    break
+                }
                 val (parsed, totalPages) = ForumRepository.parseForumView(body)
                 merged.putAll(parsed)
                 // 分页终点以服务端 total_page 为准（不按 rows.length 猜）
                 val page = Regex("[?&]p=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                log("fetched fid=${req.fid} page=$page rows=${parsed.size} totalPages=$totalPages")
                 if (totalPages in 1 until page) break
                 if (req.tids.all { merged.containsKey(it) }) break
             }
             if (merged.isNotEmpty()) ForumRepository.putCache(req.fid, merged)
         }
-        return req.tids.mapNotNull { t -> merged[t]?.let { t to it } }.toMap()
+        val out = req.tids.mapNotNull { t -> merged[t]?.let { t to it } }.toMap()
+        log("matched ${out.size} of ${req.tids.size} fid=${req.fid}")
+        return out
     }
 
     internal fun fetch(url: String): String? = runCatching {
@@ -99,7 +129,7 @@ class EnrichBridge(
             "Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
         )
         conn.inputStream.use { it.bufferedReader().readText() }
-    }.getOrNull()
+    }.onFailure { log("fetch error $url: $it") }.getOrNull()
 
     internal data class EnrichRequest(val fid: Long, val tids: List<Long>)
 

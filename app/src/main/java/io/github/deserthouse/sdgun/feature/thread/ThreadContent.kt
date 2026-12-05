@@ -72,19 +72,23 @@ internal fun decodeEntities(s: String): String = s
 /** 统一文档序标记：img/video/a 三类一并按 start 排序推进（AF29-04 混排语义） */
 private data class Mark(val start: Int, val end: Int, val kind: String, val payload: String?, val label: String = "")
 
+/** 一段文字的开头是不是换行标签（前面可以有空格） */
+private val LEADING_BREAK = Regex("^\\s*(?:<br\\s*/?>|</p\\s*>)", RegexOption.IGNORE_CASE)
+
 /**
  * content HTML → 块流（A70-04 + AF29-04）：
  * - `<img>` → Image（data-original > file > src）；表情图（/smiley、/emotion/）→ Emotion
  * - `<video>`（src/data-src）→ Video（真实可点击外开，原生播放=另立任务）
  * - `<a href>`：媒体扩展名/非论坛内链 → Attachment（文件名取链接文本）；论坛内链 → Link（URL 语义保留）
  * - 其余文本按 <br>/<p> 断段、剥标签、实体解码，空白段丢弃
+ * - 紧跟在文字 / 表情图后面的换行留着（表情后面另起一行）；前面是图片、视频、链接这些独占一行的块就不用
  */
 fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
     val out = mutableListOf<ContentBlock>()
     var n = 0
 
     fun pushText(raw: String) {
-        val body = decodeEntities(raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+        var body = decodeEntities(raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n\n")
             .let { ANY_TAG.replace(it, "") })
             .replace(Regex("[ \\t\\x0C\\r]+\\n"), "\n")
@@ -94,13 +98,17 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
         // （B0-2 余项 2026-11-02 兑现：游客真读实采 <video class=mag-video><source src>
         // 形态——SRC_ATTR 匹配区含 source 子元素，机制已覆盖，QSmallItemsTest.V1 锁定）
         if (body.contains("您的设备不支持视频标签")) {
-            val cleaned = body.replace("您的设备不支持视频标签。", "")
+            body = body.replace("您的设备不支持视频标签。", "")
                 .replace("您的设备不支持视频标签", "")
                 .trim()
-            if (cleaned.isNotEmpty()) {
-                out += ContentBlock.Text("${pid}_t${n++}", cleaned)
-            }
-            return
+        }
+        // 文字 / 表情图和后面的文字排在同一行（见 groupInlineBlocks），中间的换行标签要留成换行；
+        // 否则「表情 + <br> + 下一行」会被拼成一行（2026-12-05 上机在私信里看到）。
+        // 图片、视频本来就各占一行，它们后面的换行不留——<img><br><img> 之间不该多出一个空行
+        if (body.isNotEmpty() && LEADING_BREAK.containsMatchIn(raw) &&
+            out.lastOrNull().let { it is ContentBlock.Text || it is ContentBlock.Emotion }
+        ) {
+            body = "\n" + body
         }
         if (body.isNotEmpty()) {
             out += ContentBlock.Text("${pid}_t${n++}", body)

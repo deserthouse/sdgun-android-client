@@ -4,18 +4,22 @@ import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
@@ -43,9 +47,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import io.github.deserthouse.sdgun.core.image.RemoteImage
 import io.github.deserthouse.sdgun.core.model.UiState
+import io.github.deserthouse.sdgun.data.repository.ProfileRepository
+import io.github.deserthouse.sdgun.feature.thread.ContentBlock
+import io.github.deserthouse.sdgun.feature.thread.RichText
+import io.github.deserthouse.sdgun.feature.thread.groupInlineBlocks
+import io.github.deserthouse.sdgun.feature.thread.parseContentBlocks
 import io.github.deserthouse.sdgun.core.model.WriteUi
 import io.github.deserthouse.sdgun.core.model.WriteUiPhase
 
@@ -57,16 +76,36 @@ import io.github.deserthouse.sdgun.core.model.WriteUiPhase
  * 权限拒绝态：POST_NOTIFICATIONS 运行时权限被拒→横幅+系统设置入口（F21 路由项）。
  */
 
-/** 会话气泡（合成夹具同形）：me=true=自己发的（右侧） */
-data class ChatBubble(val text: String, val time: String, val me: Boolean)
+/** 会话气泡（合成夹具同形）：me=true=自己发的（右侧）；[text] 是接口给的 HTML 片段（A-08 起按内容块渲染） */
+data class ChatBubble(val text: String, val time: String, val me: Boolean, val id: String = "")
 
 data class ConversationData(val bubbles: List<ChatBubble>)
+
+private val HTML_HINT = Regex(
+    "</?(?:br|p|img|a|div|span|strong|b|i|u|em|font|video|audio|table|blockquote|pre|code|ul|ol|li|h[1-6])" +
+        "(?:\\s[^<>]*)?>",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * A-08：一条消息的内容 → 内容块（纯函数，JVM 可测）。官方私信按 HTML 渲染，内容里会有表情小图、换行、链接；
+ * 但纯文本的消息（一个标签都没有）照原样当文字——用户写的「3<5」「a<b」不能被当成标签删掉。
+ */
+fun messageBlocks(id: Long, content: String): List<ContentBlock> {
+    if (!HTML_HINT.containsMatchIn(content)) {
+        if (content.isBlank()) return emptyList()
+        return listOf(ContentBlock.Text("m${id}_t0", content.trim()))
+    }
+    return parseContentBlocks(id, content)
+}
 
 fun syntheticConversation(groupName: String): ConversationData = ConversationData(
     listOf(
         ChatBubble("（合成）你好，想请教一下 $groupName 里提到的装备", "10-21 09:12", me = false),
         ChatBubble("（合成）可以的，具体看帖子里的配置单", "10-21 12:30", me = true),
-        ChatBubble("（合成）好的，感谢！", "10-21 12:31", me = false),
+        // A-08：带表情小图、换行和实体字符的消息（官方私信内容是 HTML 片段）
+        ChatBubble("（合成）好的，感谢！<img class=\"img-emoj\" src=\"https://mag1.sdgun.net/public/emotion/face_003.png\" alt=\" \" /><br>第二行 &amp; 结束",
+            "10-21 12:31", me = false, id = "syn_3"),
     )
 )
 
@@ -100,7 +139,13 @@ fun ConversationDetailPage(
     onLoadMore: () -> Unit = {},
     /** A0-1：对方的用户编号——对方说的话旁边显示他的头像 */
     peerUid: Long = 0,
+    /** 合成会话（调试包）：自己发的气泡后面标「（合成）」。真实会话不标 */
+    synthetic: Boolean = false,
+    /** A-08：消息里的链接点了走这里（站内进壳内浏览、站外给系统浏览器） */
+    onOpenUrl: (String) -> Unit = {},
 ) {
+    // A-08：消息里的图片点了进查看器（与帖子正文同一个查看器）
+    var viewer by remember { mutableStateOf<io.github.deserthouse.sdgun.web.GalleryData?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -216,7 +261,7 @@ fun ConversationDetailPage(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(data.bubbles) { b ->
+                itemsIndexed(data.bubbles, key = { i, b -> "${b.id}_$i" }) { _, b ->
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -234,9 +279,10 @@ fun ConversationDetailPage(
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             Column(Modifier.padding(10.dp)) {
-                                Text(b.text)
+                                // A-08：按内容块渲染（文字 / 行内表情图 / 链接 / 图片），不再直接显示 HTML 原文
+                                MessageBody(b, onOpenUrl) { viewer = io.github.deserthouse.sdgun.web.GalleryData(listOf(it), 0) }
                                 Text(
-                                    b.time + if (b.me) "（合成）" else "",
+                                    b.time + if (b.me && synthetic) "（合成）" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -250,6 +296,68 @@ fun ConversationDetailPage(
             else -> {}
         }
     }
+    viewer?.let { g ->
+        io.github.deserthouse.sdgun.feature.media.GalleryScreen(data = g, onClose = { viewer = null })
+    }
+}
+
+/**
+ * A-08（批 A1b）：一条消息的内容。接口给的是 HTML 片段——文字、表情小图（img-emoj）、换行、实体、链接、图；
+ * 与帖子正文用同一套解析（见 [messageBlocks]）。文字和表情合成一段行内排，链接、图片、附件各自一行。
+ */
+@Composable
+private fun MessageBody(bubble: ChatBubble, onOpenUrl: (String) -> Unit, onOpenImage: (String) -> Unit) {
+    val blocks = remember(bubble.id, bubble.text) { messageBlocks(0L, bubble.text) }
+    val groups = remember(blocks) { groupInlineBlocks(blocks) }
+    if (groups.isEmpty()) {
+        // 一个可显示的块都没有（比如只有一个取不到地址的 img）：把去掉标签的原文给出来，不留空气泡
+        Text(ProfileRepository.plainExcerpt(bubble.text))
+        return
+    }
+    val radius = RoundedCornerShape(8.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        groups.forEach { part ->
+            when (val head = part[0]) {
+                is ContentBlock.Text, is ContentBlock.Emotion -> RichText(part)
+                is ContentBlock.Link -> MessageLink(head, onOpenUrl)
+                is ContentBlock.Image -> RemoteImage(
+                    url = head.url,
+                    modifier = Modifier.clip(radius).clickable { onOpenImage(head.url) },
+                    shape = radius,
+                    contentDescription = "消息图片",
+                    maxEdge = 480,
+                ) {
+                    // 取到图之前先占一块，气泡不会在图到了之后突然变高
+                    Box(Modifier.width(200.dp).height(140.dp).background(MaterialTheme.colorScheme.surfaceVariant))
+                }
+                is ContentBlock.Attachment -> TextButton(onClick = { onOpenUrl(head.url) }) {
+                    Text("附件：${head.name}", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                }
+                is ContentBlock.Video -> TextButton(onClick = { onOpenUrl(head.url) }) {
+                    Text("视频", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+/** 消息里的链接：带下划线，点了走页面的 onOpenUrl（站内进壳内浏览，不交给系统直接开浏览器） */
+@Composable
+private fun MessageLink(link: ContentBlock.Link, onOpenUrl: (String) -> Unit) {
+    val color = LocalContentColor.current
+    Text(
+        text = buildAnnotatedString {
+            withLink(
+                LinkAnnotation.Clickable(
+                    tag = "message_link",
+                    styles = TextLinkStyles(
+                        style = SpanStyle(color = color, textDecoration = TextDecoration.Underline),
+                    ),
+                ) { onOpenUrl(link.url) },
+            ) { append(link.text.ifBlank { link.url }) }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

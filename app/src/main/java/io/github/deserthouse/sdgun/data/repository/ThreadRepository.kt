@@ -33,6 +33,8 @@ object ThreadRepository {
         val viewCount: String?,
         val replyCount: String?,
         val pics: List<String>,
+        /** A-07：所在板块名（threadView `forum_name`，如「卫星区」）；主楼头的板块名入口用 */
+        val forumName: String? = null,
     )
 
     /** 楼层（commentList 关键子集） */
@@ -91,6 +93,7 @@ object ThreadRepository {
                 viewCount = d.optString("click").takeIf { it.isNotBlank() && it != "null" },
                 replyCount = d.optString("reply_count").takeIf { it.isNotBlank() && it != "null" },
                 pics = emptyList(),
+                forumName = d.optString("forum_name").takeIf { it.isNotBlank() && it != "null" },
             )
         } catch (e: Exception) {
             null
@@ -180,19 +183,44 @@ object ThreadRepository {
         "https://mag1.sdgun.net/mag/circle/v1/forum/threadAddColumnInfoV2"
 
     /**
-     * 发帖栏目参数（jadx ThreadPostActivity.toNet：GET fid[+sortid]；data.circle_id 服务端
-     * 下发[fid≠circle_id]、data.types=[{id,name}] 分类族）。
+     * 发帖栏目参数（threadAddColumnInfoV2，GET fid）。2026-12-05 实测的形状：
+     * `data.types=[{id,name}]` 分类、`data.type_require` 是否必选分类、顶层 `publish_tips_text` 版块的发帖说明。
+     * 这个响应里**没有** circle_id——发帖要的 circle_id 是板块树（circleTree）节点的 id（见 BoardRepository.circleIdFor）；
+     * 旧注释写成「data.circle_id 服务端下发」是照 jadx 的编辑分支抄的，新建帖走不到那条路。
      */
-    data class PostColumnInfo(val circleId: Long, val types: List<Pair<Int, String>>)
+    data class PostColumnInfo(
+        val types: List<Pair<Int, String>>,
+        val typeRequire: Boolean = false,
+        val publishTips: String? = null,
+        /** 发视频的限制（同一个响应的 user_publish_privacy.video_config）；响应里没有 = null（没说） */
+        val video: VideoRule? = null,
+    )
+
+    /**
+     * 发视频的限制。2026-12-05 登录态只读实测：`{"is_open":1,"add_max_time":15,"edit_max_time":15,"max_size":5}`。
+     * 官方客户端在裁剪、压缩之后把关：时长不超过 add_max_time 秒（官方包里的提示语「视频时长不能大于15秒」），
+     * 大小要小于 max_size **MB**（VideoTrimActivity：「该视频尺寸太大，视频大小要小于」+ videoSize +「M」，
+     * 2026-12-05 dex 反汇编核对）。is_open=0 这个账号不能发视频。
+     */
+    data class VideoRule(val open: Boolean, val maxSeconds: Int, val maxMb: Int)
+
+    /** video_config 对象 → 规则；上限取不到按 0（=没说，不拦） */
+    fun parseVideoRule(config: JSONObject?): VideoRule? {
+        config ?: return null
+        return VideoRule(
+            open = config.optInt("is_open", 1) != 0,
+            maxSeconds = config.optInt("add_max_time", 0).coerceAtLeast(0),
+            maxMb = config.optInt("max_size", 0).coerceAtLeast(0),
+        )
+    }
 
     /** 纯函数解析（S05 口径：null=失败/拒绝/未知信封；合法空 types=空列表） */
     fun parsePostColumnInfo(json: String): PostColumnInfo? {
         return try {
             val obj = JSONObject(json)
-            if (obj.has("success") && !obj.optBoolean("success")) return null
+            val success = obj.opt("success")
+            if (success !is Boolean || !success) return null
             val d = obj.optJSONObject("data") ?: return null
-            val circleId = d.optLong("circle_id", 0L)
-            if (circleId <= 0) return null
             val types = mutableListOf<Pair<Int, String>>()
             d.optJSONArray("types")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -202,7 +230,13 @@ object ThreadRepository {
                     if (id > 0 && name.isNotBlank()) types.add(id to name)
                 }
             }
-            PostColumnInfo(circleId, types)
+            PostColumnInfo(
+                types = types,
+                typeRequire = d.opt("type_require") == true,
+                publishTips = obj.optString("publish_tips_text")
+                    .takeIf { it.isNotBlank() && it != "null" && it != "内容" },
+                video = parseVideoRule(obj.optJSONObject("user_publish_privacy")?.optJSONObject("video_config")),
+            )
         } catch (e: Exception) { null }
     }
 

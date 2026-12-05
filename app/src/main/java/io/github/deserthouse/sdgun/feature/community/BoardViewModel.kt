@@ -126,6 +126,12 @@ class BoardViewModel(
                 )
             } else {
                 applyFirst(pr)
+                // 首屏没取到过（断网冷进 → 联网 → 点「重试」）：板块名和筛选项随列表一起补上。
+                // 元数据原来只在 start 里取，重试只重取列表——顶栏没有板块名、筛选条不出来
+                if (pr != null && meta == null) {
+                    val m = fetchMeta(fid)
+                    if (gen.get() == g) meta = m
+                }
             }
         }
     }

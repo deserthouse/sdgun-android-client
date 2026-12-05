@@ -14,8 +14,22 @@ import io.github.deserthouse.sdgun.feature.community.CommunityPage
 import io.github.deserthouse.sdgun.feature.community.BoardPage
 import io.github.deserthouse.sdgun.feature.community.BoardViewModel
 import io.github.deserthouse.sdgun.feature.thread.ReplySheet
+import io.github.deserthouse.sdgun.feature.thread.SYNTHETIC_POST_INFO
+import io.github.deserthouse.sdgun.feature.thread.HttpUploadTransport
+import io.github.deserthouse.sdgun.feature.thread.PostContent
+import io.github.deserthouse.sdgun.feature.thread.ThreadPostForm
+import io.github.deserthouse.sdgun.feature.thread.ThreadPostSheet
+import io.github.deserthouse.sdgun.feature.thread.UploadKind
+import io.github.deserthouse.sdgun.feature.thread.UploadQueueLogic
+import io.github.deserthouse.sdgun.feature.thread.UploadQueueOwner
+import io.github.deserthouse.sdgun.feature.thread.UploadState
+import io.github.deserthouse.sdgun.feature.thread.UploadTaskItem
+import io.github.deserthouse.sdgun.feature.thread.UploadTasksSaver
+import io.github.deserthouse.sdgun.feature.thread.UploadTransport
+import io.github.deserthouse.sdgun.feature.thread.UserPickerSheet
 import io.github.deserthouse.sdgun.feature.thread.ThreadPage
 import io.github.deserthouse.sdgun.feature.thread.ThreadViewModel
+import io.github.deserthouse.sdgun.feature.thread.uploadTransportFor
 import io.github.deserthouse.sdgun.feature.account.AccountScreen
 import io.github.deserthouse.sdgun.feature.account.LoginScreen
 import io.github.deserthouse.sdgun.feature.account.ProfilePage
@@ -88,6 +102,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.deserthouse.sdgun.core.designsystem.SDGunTheme
 import kotlinx.coroutines.launch
 import io.github.deserthouse.sdgun.web.ThemeInjector
@@ -154,6 +170,24 @@ class MainActivity : ComponentActivity() {
             // kind: transport（没回应）/ business（success:false）/ malformed（HTML 错误页）/ off
             debugFaultReceiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, i: Intent) {
+                    // 自测（图片链路）：跑完写一行 logcat；kind = resize / avatar / thumb，uri 是应用自己目录里的 file://
+                    if (i.action == SELFTEST_ACTION) {
+                        val kind = i.getStringExtra("kind") ?: ""
+                        val uri = i.getStringExtra("uri") ?: ""
+                        val line = if (kind == "thumb") {
+                            io.github.deserthouse.sdgun.feature.thread.videoThumbSelfTest(
+                                context, uri, i.getIntExtra("edge", 720),
+                            )
+                        } else {
+                            io.github.deserthouse.sdgun.core.image.ImageSelfTest.run(
+                                context, kind, uri,
+                                i.getIntExtra("edge", 0), i.getIntExtra("maxBytes", 0),
+                                i.getBooleanExtra("square", false),
+                            )
+                        }
+                        io.github.deserthouse.sdgun.core.image.ImageSelfTest.log(line)
+                        return
+                    }
                     val kind = i.getStringExtra("kind")
                     val count = i.getIntExtra("count", 1)
                     if (i.getStringExtra("target") == "image") {
@@ -165,7 +199,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            val faultFilter = IntentFilter("io.github.deserthouse.sdgun.FAULT")
+            val faultFilter = IntentFilter("io.github.deserthouse.sdgun.FAULT").apply { addAction(SELFTEST_ACTION) }
             if (Build.VERSION.SDK_INT >= 33) {
                 // 和上面的调试桥同口径：adb shell 的广播也要能送到（RECEIVER_NOT_EXPORTED 会拦掉）
                 registerReceiver(debugFaultReceiver, faultFilter, Context.RECEIVER_EXPORTED)
@@ -244,6 +278,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val KEY_WEB_STATE = "webview_state"
+        /** 调试包自测入口（图片缩图 / 头像裁剪 / 视频封面）：这些代码只能用在设备的图形环境里验 */
+        const val SELFTEST_ACTION = "io.github.deserthouse.sdgun.SELFTEST"
     }
 }
 
@@ -257,6 +293,25 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     // Q5（A1-10）：搜索入口——原生搜索页（圈子+用户双通道；帖子全文搜索=页内 H5 桥接）
     fun openSearch() {
         navController.navigate("search") { launchSingleTop = true }
+    }
+
+    /** 进兼容壳的落点（论坛深链 / 站内其它网页链接）：先把当前 tab 的页面栈原样收起（popUpTo("focus") +
+     *  saveState），再把兼容壳压到「聚焦」上面——兼容壳不属于任何一个 tab 的页面栈。
+     *  已经在兼容壳里（换网页）就什么都不做。
+     *
+     *  此前是直接压在当前 tab 上面（2026-12-05 实测）：在「我的」页收到深链，栈= 聚焦 > 我的 > 兼容壳；
+     *  这时点底栏「我的」，navigateTab 的 popUpTo(saveState) 把「我的 + 兼容壳」整条存下（NavController
+     *  存的是整条被弹出的栈，按栈里每个页面的 id 各存一份），restoreState 再按「我的」的 id 把整条还原，
+     *  兼容壳仍在最上面——点了没反应；兼容壳的返回键又是网页内后退 / 回桌面，弹不下去，
+     *  这个 tab 之后每次选中都还原出兼容壳，重启应用前一直回不去。
+     *  shuidan:// 落到原生板块 / 帖子页时不走这里：原生页没有底栏、返回键照常弹栈，保持压在当前页上面，
+     *  返回时能回到跳转前那一页 */
+    fun openShell() {
+        if (navController.currentBackStackEntry?.destination?.route == "home") return
+        navController.navigate("home") {
+            popUpTo("focus") { saveState = true }
+            launchSingleTop = true
+        }
     }
 
     /** 站内打开帖子。带楼层：进页面后定位到那一楼（A-20，与深链走同一条定位请求） */
@@ -310,11 +365,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     // A70：home 不再是 startDestination——栈上没有 home 可回退，改用 navigate 入栈
     // （冷启深链：起始在 focus，效果触发后落到兼容壳；Back 再回 tab）
     LaunchedEffect(state.deepLinkTick) {
-        if (state.deepLinkTick > 0 &&
-            navController.currentBackStackEntry?.destination?.route != "home"
-        ) {
-            navController.navigate("home") { launchSingleTop = true }
-        }
+        if (state.deepLinkTick > 0) openShell()
     }
 
     // 设置快照同步进 WebState（WebView 回调读取的是这里的最新值）；
@@ -330,6 +381,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         state.pageThemeJs = ThemeInjector.applyScript(appContext) + "\n" + ThemeInjector.applyCall(colorScheme)
         // AR-05：earlyBg 受开关门控——关闭后 onPageStarted 不再注入底色
         state.earlyBgJs = if (webTheme) ThemeInjector.earlyBgJs(colorScheme) else ""
+        state.earlyApplyJs = if (webTheme) ThemeInjector.earlyApplyScript(appContext, colorScheme) else ""
         val js = if (webTheme) state.pageThemeJs else ThemeInjector.removeCall()
         webView.evaluateJavascript(js, null)
         // AV-09：uiMode 在 configChanges（Activity 不重建），enableEdgeToEdge 只在
@@ -365,8 +417,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         when (UrlRules.classify(url)) {
             is UrlRules.Verdict.Internal -> {
                 webView.loadUrl(UrlRules.normalizeInternal(url))
-                navController.navigate("home") { launchSingleTop = true }
-                state.deepLinkTick++
+                openShell()
             }
             else -> runCatching {
                 appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -417,6 +468,48 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val pageScope = rememberCoroutineScope()
     val boardVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, BoardViewModel>(12) }
     val threadVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, ThreadViewModel>(6) }
+    // A-11：「我的回复」的分页状态也提到导航图之外——点进一条回复再返回，已加载的页和位置还在
+    val repliesVms = remember {
+        io.github.deserthouse.sdgun.core.model.PageVmStore<String, io.github.deserthouse.sdgun.feature.profile.MyRepliesPager>(2)
+    }
+    // ── A-09：「消息」的未读（四个一级页共用一份）。合成模式下不请求，直接给夹具 ──
+    val unreadToken by prefs.apiToken.collectAsState()
+    val unreadFakeRaw by prefs.profileFake.collectAsState()
+    val unreadFake = androidx.compose.runtime.rememberUpdatedState(unreadFakeRaw)
+    val unreadOwner = remember {
+        io.github.deserthouse.sdgun.feature.messages.UnreadOwner(pageScope) { t ->
+            when (unreadFake.value) {
+                "data" -> ProfileRepository.PrivateResult.Ok(ProfileRepository.Unread(count = 5, hasLetter = true))
+                "empty" -> ProfileRepository.PrivateResult.Ok(ProfileRepository.Unread(count = 0, hasLetter = false))
+                "error" -> ProfileRepository.PrivateResult.Failed
+                else -> ProfileRepository.fetchUnread(t)
+            }
+        }
+    }
+    LaunchedEffect(unreadToken, unreadFakeRaw) {
+        // 登录态变了，onSession 自己已经取过一次；没变（只是换了合成模式）就再取一次让角标跟着变
+        if (!unreadOwner.onSession(unreadToken)) unreadOwner.refresh(force = true)
+    }
+    // 回到前台就刷新一次，前台期间每 3 分钟一次；切到后台停
+    val unreadLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(unreadLifecycle, unreadToken, unreadFakeRaw) {
+        if (unreadToken.isBlank()) return@LaunchedEffect
+        unreadLifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            unreadOwner.refresh(force = true)
+            while (true) {
+                kotlinx.coroutines.delay(
+                    io.github.deserthouse.sdgun.feature.messages.UnreadOwner.PERIOD_MS,
+                )
+                unreadOwner.refresh()
+            }
+        }
+    }
+    // 页面切换之后刷新（看完消息、通知回来，角标要跟着变）；间隔不短于 10 秒
+    val unreadStack by navController.currentBackStackEntryAsState()
+    LaunchedEffect(unreadStack?.id, unreadToken, unreadFakeRaw) { unreadOwner.refresh() }
+    val unreadNow = unreadOwner.value
+    val unreadCount = unreadNow?.count ?: 0
+    val unreadDot = unreadNow?.hasLetter == true
     NavHost(navController = navController, startDestination = "focus") {
         // ── 一级 tab 0：聚焦（G2-A02 原生资讯流，频道条+内容卡）──
         composable("focus") {
@@ -425,7 +518,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
             LaunchedEffect(Unit) { vm.select(channel) }
             val focusStatus by vm.status(channel).collectAsState()
-            TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() }) {
+            TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() },
+                unreadCount = unreadCount, unreadDot = unreadDot) {
                 val nfs by prefs.nativeFontScale.collectAsState()
                 io.github.deserthouse.sdgun.core.designsystem.ReadingTheme(nfs) {
                 FocusPage(
@@ -487,7 +581,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 myBoards = BoardRepository.fetchMyCircles(myToken.ifBlank { null })
             }
             TabShell(activeIdx = 1, onTab = { navigateTab(it) }, onSearch = { openSearch() },
-                title = "社区") {
+                unreadCount = unreadCount, unreadDot = unreadDot, title = "社区") {
                 CommunityPage(
                     state = treeState,
                     myBoards = myBoards,
@@ -516,7 +610,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             if (fid <= 0L) {
                 LaunchedEffect(Unit) { navController.popBackStack() }
             } else {
-                // ── U3-c 发帖（F14 前半）：表单+MutationRunner 五态（假服务三分支走查）──
+                // ── 发帖（批 A1b / A-12 重做链路）：circle_id 取板块树节点的 id，分类取 threadAddColumnInfoV2；
+                // 正文是内容块的 JSON，图片 / 视频走七牛三步上传换附件编号 ──
                 val postToken by prefs.apiToken.collectAsState()
                 val mutUserId by prefs.apiUserId.collectAsState()
                 val mutContext = LocalContext.current
@@ -529,58 +624,98 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 var postState by remember(fid) {
                     mutableStateOf<MutationState>(MutationState.Draft)
                 }
-                // WP4-A/S03：草稿修订号（在途期间新键入使 rev 前移→成功不清洗新输入）
+                // 草稿修订号（在途期间新键入使 rev 前移→成功不清洗新输入）
                 var postDraftRev by remember(fid) { mutableIntStateOf(0) }
-                // A3-4/X4：投稿 @ 状态
+                // 投稿 @ 状态
                 var postShowPicker by remember(fid) { mutableStateOf(false) }
                 var postMentions by remember(fid) {
                     mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
-                // WP4-A/S02：任务恢复（进程/配置重建后按 URI 保留，RUNNING→WAITING 待补启）
+                // 选中的人要插进正文的那一下（表单消费后清掉）
+                var postMentionToInsert by remember(fid) {
+                    mutableStateOf<Pair<Long, String>?>(null) }
                 val uploadTasks = androidx.compose.runtime.saveable.rememberSaveable(
-                    fid, saver = io.github.deserthouse.sdgun.feature.thread.UploadTasksSaver,
+                    fid, saver = UploadTasksSaver,
                 ) {
-                    mutableStateListOf<io.github.deserthouse.sdgun.feature.thread.UploadTaskItem>()
+                    mutableStateListOf<UploadTaskItem>()
                 }
-                // Q3：column-info（circle_id 服务端换取[fid≠circle_id]+分类 types；
-                // 面板打开且已登录时拉取，失败可重试——circleIdReady 门禁发布）
+                // 板块参数之一：分类与版块说明（threadAddColumnInfoV2）。取不到不算致命——只是选不了分类
                 var colInfoState by remember(fid) {
-                    mutableStateOf<UiState<io.github.deserthouse.sdgun.data.repository
-                        .ThreadRepository.PostColumnInfo>>(UiState.InitialLoading)
+                    mutableStateOf<UiState<ThreadRepository.PostColumnInfo>>(UiState.InitialLoading)
                 }
-                var colInfoRetry by remember(fid) { mutableIntStateOf(0) }
-                LaunchedEffect(postOpen, postToken, colInfoRetry) {
+                // 板块参数之二：circle_id——板块树里这个板块节点的 id（fid ≠ circle_id；实测 fid=153 的 id 是 162）。
+                // 旧实现等 threadAddColumnInfoV2 下发 circle_id，而那个响应里根本没有这个键，所以真实登录下发帖一直是坏的
+                var circleIdState by remember(fid) {
+                    mutableStateOf<UiState<Long>>(UiState.InitialLoading)
+                }
+                var boardParamsRetry by remember(fid) { mutableIntStateOf(0) }
+                LaunchedEffect(postOpen, postToken, boardParamsRetry) {
                     if (!postOpen) return@LaunchedEffect
-                    if (postToken.isBlank()) { colInfoState = UiState.AuthRequired; return@LaunchedEffect }
+                    if (postToken.isBlank()) {
+                        colInfoState = UiState.AuthRequired
+                        circleIdState = UiState.AuthRequired
+                        return@LaunchedEffect
+                    }
                     colInfoState = UiState.InitialLoading
-                    val info = io.github.deserthouse.sdgun.data.repository.ThreadRepository
-                        .fetchPostColumnInfo(postToken, fid)
-                    colInfoState = if (info == null) {
-                        UiState.RetryableError("板块参数获取失败（发帖需要服务端下发参数）")
-                    } else UiState.Data(info)
+                    circleIdState = UiState.InitialLoading
+                    val circleId = BoardRepository.circleIdFor(BoardRepository.fetchTreeCached(), fid)
+                    circleIdState = if (circleId == null || circleId <= 0) {
+                        UiState.RetryableError("取不到这个板块的编号，暂时发不了帖")
+                    } else UiState.Data(circleId)
+                    // 调试包的假服务模式：分类与版块说明用夹具，不打真实接口（合成会话的令牌打不通它）；
+                    // circle_id 上面取的仍是真实的板块树——装机走查要核对的就是它
+                    colInfoState = if (BuildConfig.DEBUG && postFake != "off") {
+                        UiState.Data(SYNTHETIC_POST_INFO)
+                    } else {
+                        val info = ThreadRepository.fetchPostColumnInfo(postToken, fid)
+                        if (info == null) {
+                            UiState.RetryableError("分类没有取到：可以不选分类直接发布，或重试")
+                        } else UiState.Data(info)
+                    }
                 }
-                // Q3：真实上传传输（登录态=uploadPicNew multipart；游客=诚实不可用）
-                val uploadTransport: io.github.deserthouse.sdgun.feature.thread.UploadTransport =
-                    if (postToken.isNotBlank()) {
-                        io.github.deserthouse.sdgun.feature.thread.HttpUploadTransport(
-                            mutContext, postToken)
-                    } else io.github.deserthouse.sdgun.feature.thread.HonestUnavailableUpload
-                // WP4-A/S02：队列所有者（enqueue 即启动；transport 随登录态重建）
-                val uploadOwner = remember(fid, postToken) {
-                    io.github.deserthouse.sdgun.feature.thread.UploadQueueOwner(
-                        postScope, uploadTasks, uploadTransport)
+                // 传输：调试包假服务模式=假传输（合成会话零触网）；登录=真实七牛三步（带上站方的视频限制）；游客=诚实不可用
+                val boardVideo = ((colInfoState as? UiState.Data<*>)?.value
+                    as? ThreadRepository.PostColumnInfo)?.video
+                val uploadTransport: UploadTransport = uploadTransportFor(
+                    fakeMode = BuildConfig.DEBUG && postFake != "off",
+                    authed = postToken.isNotBlank(),
+                ) { HttpUploadTransport(mutContext, postToken, videoRule = boardVideo) }
+                // 队列所有者（选完即上传；transport 随登录态 / 假服务开关 / 视频规则重建）
+                val uploadOwner = remember(fid, postToken, postFake, boardVideo) {
+                    UploadQueueOwner(postScope, uploadTasks, uploadTransport)
                 }
+                // 页面重建后恢复的任务：没传完的启动起来
+                LaunchedEffect(uploadOwner) { uploadOwner.startPending() }
                 val pickImages = androidx.activity.compose.rememberLauncherForActivityResult(
-                    androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4),
+                    androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(
+                        UploadQueueOwner.MAX_IMAGES),
                 ) { uris ->
-                    uris.forEach { u ->
-                        // WP4-A/S02：入列即启动（旧实现只 add WAITING=首次上传不可达）
+                    uris.forEachIndexed { i, u ->
                         uploadOwner.enqueue(
-                            io.github.deserthouse.sdgun.feature.thread.UploadTaskItem(
+                            UploadTaskItem(
                                 uuid = java.util.UUID.randomUUID().toString(),
-                                name = u.lastPathSegment ?: "image",
-                                state = io.github.deserthouse.sdgun.feature.thread.UploadState.WAITING,
+                                name = io.github.deserthouse.sdgun.feature.thread.pickedName(
+                                    mutContext, u, UploadKind.IMAGE, i + 1),
+                                state = UploadState.WAITING,
                                 uri = u.toString(),
-                            ))
+                                kind = UploadKind.IMAGE,
+                            ),
+                        )
+                    }
+                }
+                val pickVideo = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+                ) { u ->
+                    if (u != null) {
+                        uploadOwner.enqueue(
+                            UploadTaskItem(
+                                uuid = java.util.UUID.randomUUID().toString(),
+                                name = io.github.deserthouse.sdgun.feature.thread.pickedName(
+                                    mutContext, u, UploadKind.VIDEO, 1),
+                                state = UploadState.WAITING,
+                                uri = u.toString(),
+                                kind = UploadKind.VIDEO,
+                            ),
+                        )
                     }
                 }
                 BoardPage(
@@ -609,71 +744,70 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     },
                 )
                 if (postShowPicker) {
-                    io.github.deserthouse.sdgun.feature.thread.UserPickerSheet(
+                    UserPickerSheet(
                         onDismiss = { postShowPicker = false },
                         onPick = { uid, name ->
                             postMentions = postMentions + (uid to name)
+                            postMentionToInsert = uid to name
                         },
                         searchUsers = { kw -> ProfileRepository.searchUsers(postToken, kw) },
                     )
                 }
                 if (postOpen) {
-                    val draftOwner = io.github.deserthouse.sdgun.data.repository.DraftStore
-                        .ownerOf(mutUserId)
-                    io.github.deserthouse.sdgun.feature.thread.ThreadPostSheet(
+                    val draftOwner = DraftStore.ownerOf(mutUserId)
+                    // 调试包的假服务模式下板块参数不拦发布（全合成语义，装机走查才走得通）
+                    val fakeActive = BuildConfig.DEBUG && postFake != "off"
+                    val colInfo = (colInfoState as? UiState.Data<*>)?.value
+                        as? ThreadRepository.PostColumnInfo
+                    val resolvedCircleId = (circleIdState as? UiState.Data<*>)?.value as? Long
+                    ThreadPostSheet(
                         boardName = bvm.meta?.name ?: fallbackName,
                         authed = postToken.isNotBlank(),
-                        // W0（A1104-V04）：游客 CTA 接回——Q3 重写时 onLogin 漏传致「去登录」不可达
+                        // 游客 CTA 接回
                         onLogin = { navController.navigate("login") },
                         onShowUserPicker = { postShowPicker = true },
                         pendingMentions = postMentions,
+                        insertMention = postMentionToInsert,
+                        onMentionConsumed = { postMentionToInsert = null },
                         submitting = postState is MutationState.Submitting,
                         mutationState = postState,
-                        initialTitle = io.github.deserthouse.sdgun.data.repository.DraftStore
-                            .loadPost(mutContext, draftOwner, fid).first,
-                        initialContent = io.github.deserthouse.sdgun.data.repository.DraftStore
-                            .loadPost(mutContext, draftOwner, fid).second,
+                        initialTitle = DraftStore.loadPost(mutContext, draftOwner, fid).first,
+                        initialContent = DraftStore.loadPost(mutContext, draftOwner, fid).second,
                         onDraftChange = { t, c ->
-                            io.github.deserthouse.sdgun.data.repository.DraftStore
-                                .savePost(mutContext, draftOwner, fid, t, c)
-                            postDraftRev++  // WP4-A/S03：修订计数（成功清稿按提交时修订判定）
+                            DraftStore.savePost(mutContext, draftOwner, fid, t, c)
+                            postDraftRev++
                         },
                         onDismiss = { postOpen = false },
-                        onSubmit = { title, content, typeId ->
-                            // R2/A3-3：UPLOADED 附件序列化进正文（未上传被 sheet 阻断，此处防御同规）
-                            val finalContent = io.github.deserthouse.sdgun.feature.thread.UploadQueueLogic
-                                .serializeUploadedInto(content, uploadTasks.toList())
-                            // Q3：circle_id 必须经 column-info 服务端换取（fid≠circle_id，jadx 实锤）；
-                            // 装机取证修正：debug 假服务模式下走全合成（fid 直代 circle_id）——
-                            // 否则假模式被真 column-info 门堵死，写状态机走查不可达（av12 实证）
-                            val fakeActive = BuildConfig.DEBUG && postFake != "off"
-                            val colInfo = (colInfoState as? UiState.Data<*>)?.value
-                                as? io.github.deserthouse.sdgun.data.repository.ThreadRepository.PostColumnInfo
-                            val form = io.github.deserthouse.sdgun.feature.thread.ThreadPostForm(
-                                title = title, content = finalContent,
-                                fid = fid,
-                                circleId = colInfo?.circleId ?: if (fakeActive) fid else 0L,
-                                typeId = typeId,
-                            )
-                            // WP4-A/S03：在途互斥（双击/键盘触发/关开面板请求=1）——
-                            // lambda 无隐式标签，用 if/else 吞掉重复触发
+                        onSubmit = { title, text, typeId ->
+                            // 在途互斥（双击 / 键盘触发 / 关开面板请求 = 1）
                             if (postState is MutationState.Submitting) {
                                 // 吞掉
                             } else {
-                            val token = postToken
-                            val submittedRev = postDraftRev
-                            when {
-                                token.isBlank() -> postState = MutationState.Rejected("请先登录")
-                                // fake 模式旁路（与按钮门同口径）：全合成语义不查真 column-info
-                                colInfo == null && !fakeActive -> postState =
-                                    MutationState.Rejected("板块参数未就绪，请重试获取")
-                                else -> postScope.launch {
-                                    // 同步占位 Submitting（旧实现未接 onState=按钮终态前恒可点）
-                                    postState = MutationState.Submitting
-                                    val epoch = io.github.deserthouse.sdgun.core.session
-                                        .SessionManager.store.epoch.value
-                                    val st = io.github.deserthouse.sdgun.core.mutation
-                                        .MutationRunner.submit(
+                                val token = postToken
+                                val submittedRev = postDraftRev
+                                when {
+                                    token.isBlank() -> postState = MutationState.Rejected("请先登录")
+                                    // circle_id 只来自板块树；取不到就不发（不拿 fid 冒充）
+                                    !fakeActive && (resolvedCircleId == null || resolvedCircleId <= 0) ->
+                                        postState = MutationState.Rejected("板块参数未就绪，请重试获取")
+                                    else -> postScope.launch {
+                                        val draft = PostContent.Draft(
+                                            text = text,
+                                            imageAids = UploadQueueLogic.imageAids(uploadTasks.toList()),
+                                            videos = UploadQueueLogic.videos(uploadTasks.toList()),
+                                        )
+                                        val form = ThreadPostForm(
+                                            title = title, content = PostContent.threadBody(draft),
+                                            fid = fid,
+                                            circleId = resolvedCircleId ?: fid,
+                                            typeId = typeId,
+                                            userIds = postMentions.map { it.first },
+                                        )
+                                        // 同步占位 Submitting
+                                        postState = MutationState.Submitting
+                                        val epoch = io.github.deserthouse.sdgun.core.session
+                                            .SessionManager.store.epoch.value
+                                        val st = MutationRunner.submit(
                                             MutationRequest(
                                                 kind = MutationKind.THREAD_POST,
                                                 params = form.toParams(),
@@ -684,47 +818,60 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                                                 .SessionManager.store.epoch.isCurrent(captured) },
                                             onState = { s -> postState = s },
                                         )
-                                    postState = st
-                                    if (st is MutationState.Confirmed) {
-                                        // Q3 成功定位：关面板+刷新板块+（响应含 tid 时）直达新帖；
-                                        // 清稿/清附件按修订锁（在途新键入 rev 前移→不清新输入）
-                                        if (postDraftRev == submittedRev) {
-                                            io.github.deserthouse.sdgun.data.repository.DraftStore
-                                                .clearPost(mutContext, draftOwner, fid)
-                                            uploadTasks.clear()
-                                        }
-                                        postOpen = false
-                                        bvm.refresh(fid)
-                                        val newTid = io.github.deserthouse.sdgun.data.repository
-                                            .ThreadRepository.parseThreadAddTid(st.payload)
-                                        if (newTid != null && newTid > 0) {
-                                            navController.navigate("thread/$newTid/$fid")
+                                        postState = st
+                                        if (st is MutationState.Confirmed) {
+                                            // 关面板 + 刷新板块 +（响应含 tid 时）直达新帖；清稿按修订锁
+                                            if (postDraftRev == submittedRev) {
+                                                DraftStore.clearPost(mutContext, draftOwner, fid)
+                                                uploadTasks.clear()
+                                                postMentions = emptyList()
+                                            }
+                                            postOpen = false
+                                            bvm.refresh(fid)
+                                            val newTid = ThreadRepository.parseThreadAddTid(st.payload)
+                                            if (newTid != null && newTid > 0) {
+                                                navController.navigate("thread/$newTid/$fid")
+                                            }
                                         }
                                     }
                                 }
                             }
-                            }  // WP4-A/S03 else
                         },
                         onPickImages = {
-                            pickImages.launch(
+                            val free = UploadQueueOwner.MAX_IMAGES -
+                                uploadTasks.count { it.kind == UploadKind.IMAGE }
+                            if (free > 0) {
+                                pickImages.launch(
+                                    androidx.activity.result.PickVisualMediaRequest(
+                                        androidx.activity.result.contract
+                                            .ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                        maxItems = free,
+                                    ),
+                                )
+                            }
+                        },
+                        onPickVideo = {
+                            pickVideo.launch(
                                 androidx.activity.result.PickVisualMediaRequest(
                                     androidx.activity.result.contract
-                                        .ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        .ActivityResultContracts.PickVisualMedia.VideoOnly,
+                                ),
+                            )
                         },
                         onRetryUpload = { t -> uploadOwner.retry(t.uuid) },
                         onRemoveUpload = { t -> uploadOwner.remove(t.uuid) },
                         uploadTasks = uploadTasks.toList(),
-                        // Q3：分类 chips + circle_id 就绪门 + column-info 失败重试
-                        postTypes = (colInfoState as? UiState.Data<*>)?.let {
-                            (it.value as? io.github.deserthouse.sdgun.data.repository
-                                .ThreadRepository.PostColumnInfo)?.types
-                        } ?: emptyList(),
-                        circleIdReady = colInfoState is UiState.Data<*> ||
-                            (BuildConfig.DEBUG && postFake != "off"),
-                        // 假模式下不显真 column-info 错误（全合成语义）
-                        columnInfoError = if (BuildConfig.DEBUG && postFake != "off") null
-                        else (colInfoState as? UiState.RetryableError)?.error,
-                        onRetryColumnInfo = { colInfoRetry++ },
+                        // 分类 chips、版块说明、circle_id 就绪门、板块参数失败重试
+                        postTypes = colInfo?.types ?: emptyList(),
+                        typeRequire = colInfo?.typeRequire == true,
+                        publishTips = colInfo?.publishTips,
+                        videoOpen = colInfo?.video?.open ?: true,
+                        circleIdReady = fakeActive || (resolvedCircleId != null && resolvedCircleId > 0),
+                        columnInfoError = if (fakeActive) null else when (val c = circleIdState) {
+                            is UiState.RetryableError -> c.error
+                            else -> (colInfoState as? UiState.RetryableError)?.error
+                        },
+                        onRetryColumnInfo = { boardParamsRetry++ },
                     )
                 }
             }
@@ -767,6 +914,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             // A3-4/X4：@ 实体状态
             var showUserPicker by remember(tid) { mutableStateOf(false) }
             var replyMentions by remember(tid) { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
+            // A-12：@ 选了人之后要插进回复正文的那一下（表单消费后清掉）
+            var replyMentionToInsert by remember(tid) { mutableStateOf<Pair<Long, String>?>(null) }
             var collected by remember(tid) { mutableStateOf(false) }
             var collectUi by remember(tid) { mutableStateOf(WriteUi()) }
             var collectVerifyAcked by remember(tid) { mutableStateOf(false) }
@@ -976,6 +1125,19 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onLocateHandled = { tvm.clearLocate() },
                 // A-2（AD02）：点楼主 / 楼层作者进资料页（Android 的资料页不用返回密文昵称的那个接口）
                 onOpenUser = { uid -> if (uid > 0) navController.navigate("user/$uid") },
+                // A-07：点板块名进所在板块。帖子本来就是从这个板块点进来的（它在返回栈的下一层），
+                // 就直接退回去——那个页面的行、筛选、滚动位置都还在；别的来路（聚焦、深链）才新开一个
+                onOpenBoard = { fid, name ->
+                    val prev = navController.previousBackStackEntry
+                    val prevFid = prev?.arguments?.getString("fid")?.toLongOrNull()
+                    if (prev?.destination?.route?.startsWith("board/") == true && prevFid == fid) {
+                        navController.popBackStack()
+                    } else {
+                        navController.navigate("board/$fid?name=${Uri.encode(name)}") {
+                            launchSingleTop = true
+                        }
+                    }
+                },
             )
             // Q1 / A-20：这条定位请求绑在本栈项上、本栈项还没处理过——楼层到了就定位一次。
             // 帖子已在栈顶时再来一条深链，栈项对象被就地换掉、这段内容销毁重建：请求是新的序号，照常定位；
@@ -1013,45 +1175,130 @@ onReplyToQuote = { pid -> openReply(pid) },
                 )
             }
             if (showUserPicker) {
-                io.github.deserthouse.sdgun.feature.thread.UserPickerSheet(
+                UserPickerSheet(
                     onDismiss = { showUserPicker = false },
                     onPick = { uid, name ->
                         replyMentions = replyMentions + (uid to name)
+                        replyMentionToInsert = uid to name
                     },
                     searchUsers = { kw -> ProfileRepository.searchUsers(mutToken, kw) },
                 )
             }
             if (replyOpen) {
                 val target = replyTargetPid
-                // A1-5：草稿按实际目标（root vs 被引 pid 各自独立）
+                // A1-5：草稿按实际目标（root vs 被引 pid 各自独立）；A-12：图片 / 视频同样按目标各一份
+                val replyUploads = androidx.compose.runtime.saveable.rememberSaveable(
+                    tid, target, saver = UploadTasksSaver,
+                ) {
+                    mutableStateListOf<UploadTaskItem>()
+                }
+                // 回复里发视频的限制与发帖同一条（threadAddColumnInfoV2 的 video_config）；合成模式与游客不取
+                val opFidNow = ((opState as? UiState.Data<*>)?.value as? ThreadRepository.ThreadOP)?.fid ?: 0L
+                val replyFidNow = if (fid > 0) fid else opFidNow
+                var replyVideoRule by remember(tid) { mutableStateOf<ThreadRepository.VideoRule?>(null) }
+                LaunchedEffect(replyOpen, replyFidNow, mutToken) {
+                    val fake = BuildConfig.DEBUG && mutFakeMode != "off"
+                    if (replyOpen && !fake && mutToken.isNotBlank() && replyFidNow > 0) {
+                        replyVideoRule = ThreadRepository.fetchPostColumnInfo(mutToken, replyFidNow)?.video
+                    }
+                }
+                // 传输与发帖同一口径：调试包假服务模式=假传输（合成会话零触网）；登录=真实七牛三步；游客=诚实不可用
+                val replyTransport: UploadTransport = uploadTransportFor(
+                    fakeMode = BuildConfig.DEBUG && mutFakeMode != "off",
+                    authed = mutToken.isNotBlank(),
+                ) { HttpUploadTransport(mutContext, mutToken, videoRule = replyVideoRule) }
+                val replyUploadOwner = remember(tid, target, mutToken, mutFakeMode, replyVideoRule) {
+                    UploadQueueOwner(scope, replyUploads, replyTransport)
+                }
+                LaunchedEffect(replyUploadOwner) { replyUploadOwner.startPending() }
+                val pickReplyImages = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(
+                        UploadQueueOwner.MAX_IMAGES),
+                ) { uris ->
+                    uris.forEachIndexed { i, u ->
+                        replyUploadOwner.enqueue(
+                            UploadTaskItem(
+                                uuid = java.util.UUID.randomUUID().toString(),
+                                name = io.github.deserthouse.sdgun.feature.thread.pickedName(
+                                    mutContext, u, UploadKind.IMAGE, i + 1),
+                                state = UploadState.WAITING,
+                                uri = u.toString(),
+                                kind = UploadKind.IMAGE,
+                            ),
+                        )
+                    }
+                }
+                val pickReplyVideo = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+                ) { u ->
+                    if (u != null) {
+                        replyUploadOwner.enqueue(
+                            UploadTaskItem(
+                                uuid = java.util.UUID.randomUUID().toString(),
+                                name = io.github.deserthouse.sdgun.feature.thread.pickedName(
+                                    mutContext, u, UploadKind.VIDEO, 1),
+                                state = UploadState.WAITING,
+                                uri = u.toString(),
+                                kind = UploadKind.VIDEO,
+                            ),
+                        )
+                    }
+                }
                 ReplySheet(
                     onShowUserPicker = { showUserPicker = true },
                     pendingMentions = replyMentions,
-                    onMentionAdded = { uid, name ->
-                        replyMentions = replyMentions + (uid to name)
-                    },
+                    insertMention = replyMentionToInsert,
+                    onMentionConsumed = { replyMentionToInsert = null },
                     replyKey = target,
                     initialDraft = DraftStore.load(mutContext, draftOwner, tid, target),
                     targetLabel = if (target != null) "引用楼层 #$target" else null,
                     state = replyState,
                     onDraftChange = { DraftStore.save(mutContext, draftOwner, tid, it, target) },
-                    onSend = { text ->
-                        // auth=同盾参数（静态编目不可复刻，空值提交；真实验收=用户 MANUAL）
+                    canPickMedia = mutToken.isNotBlank(),
+                    videoOpen = replyVideoRule?.open ?: true,
+                    uploadTasks = replyUploads.toList(),
+                    onPickImages = {
+                        val free = UploadQueueOwner.MAX_IMAGES -
+                            replyUploads.count { it.kind == UploadKind.IMAGE }
+                        if (free > 0) {
+                            pickReplyImages.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    androidx.activity.result.contract
+                                        .ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                    maxItems = free,
+                                ),
+                            )
+                        }
+                    },
+                    onPickVideo = {
+                        pickReplyVideo.launch(
+                            androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract
+                                    .ActivityResultContracts.PickVisualMedia.VideoOnly,
+                            ),
+                        )
+                    },
+                    onRetryUpload = { t -> replyUploadOwner.retry(t.uuid) },
+                    onRemoveUpload = { t -> replyUploadOwner.remove(t.uuid) },
+                    onSend = { text, imageAids, video ->
+                        // 参数照官方（CommonCommentActivity → FroumFriendsDataView，2026-12-05 反编译核对）：
+                        // circle_id = 帖子所在板块的 fid（路由里的 fid 可能是 0，那就用主楼带的板块）；
+                        // 不带空的 video / auth。旧实现发的 circle_id 是空串
+                        val opFid = ((opState as? UiState.Data<*>)?.value as? ThreadRepository.ThreadOP)?.fid ?: 0L
+                        val replyFid = if (fid > 0) fid else opFid
                         submitMutation(
                             MutationKind.REPLY,
-                            mapOf(
-                                "tid" to "$tid",
-                                "reply_id" to (target?.toString() ?: ""),
-                                "circle_id" to "",
-                                "content" to text,
-                                "video" to "",
-                                "auth" to "",
-                                "users" to replyMentions.map { it.first.toString() }.joinToString(","),
+                            PostContent.replyParams(
+                                tid = tid, replyId = target, fid = replyFid, text = text,
+                                imageAids = imageAids, video = video,
+                                userIds = replyMentions.map { it.first },
                             ),
                         ) { st ->
                             replyState = st
                             if (st is MutationState.Confirmed) {
                                 DraftStore.clear(mutContext, draftOwner, tid, target)
+                                replyUploads.clear()
+                                replyMentions = emptyList()
                                 replyOpen = false
                                 tvm.retryFloors(tid)  // 回复成功刷新楼层（当前筛选代际）
                             }
@@ -1066,7 +1313,7 @@ onReplyToQuote = { pid -> openReply(pid) },
         composable("messages") {
             val token by prefs.apiToken.collectAsState()
             TabShell(activeIdx = 2, onTab = { navigateTab(it) }, onSearch = { openSearch() },
-                title = "消息") {
+                unreadCount = unreadCount, unreadDot = unreadDot, title = "消息") {
                 if (token.isBlank()) {
                     LoginScreen(
                         prefs = prefs,
@@ -1138,6 +1385,7 @@ onReplyToQuote = { pid -> openReply(pid) },
             val token by prefs.apiToken.collectAsState()
             val userId by prefs.apiUserId.collectAsState()
             TabShell(activeIdx = 3, onTab = { navigateTab(it) }, onSearch = { openSearch() },
+                unreadCount = unreadCount, unreadDot = unreadDot,
                 title = "我的",
                 actions = {
                     IconButton(onClick = { navController.navigate("settings") }) {
@@ -1156,10 +1404,13 @@ onReplyToQuote = { pid -> openReply(pid) },
                     )
                 } else {
                     val profileFake by prefs.profileFake.collectAsState()
+                    val editFake by prefs.mutationFake.collectAsState()
                     var pState by remember(token) {
                         mutableStateOf<UiState<ProfileRepository.UserProfile>>(UiState.InitialLoading)
                     }
-                    LaunchedEffect(token, userId, profileFake) {
+                    // A-11：改签名 / 换头像之后结果未知时，重读一次资料（+1 让下面的取数再跑一遍）
+                    var profileReload by remember(token) { mutableIntStateOf(0) }
+                    LaunchedEffect(token, userId, profileFake, profileReload) {
                         // A70-05：POST {id:userId} 官方契约；旧残留会话无 id → null=失败引导重登
                         // U3-b：合成模式给夹具资料（零触网走查）
                         pState = if (profileFake == "data") {
@@ -1178,6 +1429,90 @@ onReplyToQuote = { pid -> openReply(pid) },
                                     UiState.RetryableError("个人资料拉取失败，请退出后重新登录")
                             }
                         }
+                    }
+                    // ── A-11：改签名 / 换头像（写面只做不测：真实实现按 jadx 契约，装机走查走调试包假服务）──
+                    val editWriter: ProfileRepository.ProfileWriter =
+                        if (BuildConfig.DEBUG && editFake != "off") ProfileRepository.FakeProfileWriter(editFake)
+                        else ProfileRepository.HttpProfileWriter()
+                    val edits = remember(editWriter) { io.github.deserthouse.sdgun.feature.account.ProfileEdits(editWriter) }
+                    var signOpen by remember(token) { mutableStateOf(false) }
+                    var signBusy by remember(token) { mutableStateOf(false) }
+                    var signError by remember(token) { mutableStateOf<String?>(null) }
+                    var avatarPending by remember(token) { mutableStateOf<ByteArray?>(null) }
+                    var avatarBusy by remember(token) { mutableStateOf(false) }
+                    var avatarError by remember(token) { mutableStateOf<String?>(null) }
+                    var editNotice by remember(token) { mutableStateOf<String?>(null) }
+                    val pickAvatar = io.github.deserthouse.sdgun.feature.account.rememberAvatarPicker(
+                        onReady = { avatarPending = it; avatarError = null },
+                        onError = { editNotice = it },
+                    )
+                    fun submitSign(text: String) {
+                        if (signBusy) return
+                        signBusy = true
+                        signError = null
+                        val cap = io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value
+                        // 用页面之外的作用域：提交途中离开本页，请求照常做完；结果按登录代际核对后才落到页面上
+                        pageScope.launch {
+                            val o = edits.saveSign(token, userId, text)
+                            signBusy = false
+                            val cur = pState as? UiState.Data<*>
+                            if (!io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch
+                                    .isCurrent(cap) || cur == null) return@launch
+                            when (o) {
+                                io.github.deserthouse.sdgun.feature.account.EditOutcome.Done -> {
+                                    signOpen = false
+                                    editNotice = io.github.deserthouse.sdgun.feature.account.signNotice(o)
+                                    pState = UiState.Data(
+                                        (cur.value as ProfileRepository.UserProfile).copy(sign = text))
+                                }
+                                is io.github.deserthouse.sdgun.feature.account.EditOutcome.Refused ->
+                                    signError = o.reason          // 对话框留着，改成能过的再提交
+                                io.github.deserthouse.sdgun.feature.account.EditOutcome.Unknown -> {
+                                    signOpen = false
+                                    editNotice = io.github.deserthouse.sdgun.feature.account.signNotice(o)
+                                    profileReload++
+                                }
+                                is io.github.deserthouse.sdgun.feature.account.EditOutcome.AvatarDone -> {}
+                            }
+                        }
+                    }
+                    fun uploadAvatar(bytes: ByteArray) {
+                        if (avatarBusy) return
+                        avatarBusy = true
+                        avatarError = null
+                        val cap = io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value
+                        pageScope.launch {
+                            val o = edits.changeAvatar(token, userId, bytes, "image/jpeg")
+                            avatarBusy = false
+                            val cur = pState as? UiState.Data<*>
+                            if (!io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch
+                                    .isCurrent(cap) || cur == null) return@launch
+                            when (o) {
+                                is io.github.deserthouse.sdgun.feature.account.EditOutcome.AvatarDone -> {
+                                    avatarPending = null
+                                    editNotice = io.github.deserthouse.sdgun.feature.account.avatarNotice(o)
+                                    val old = cur.value as ProfileRepository.UserProfile
+                                    if (o.effective && o.head != null) {
+                                        pState = UiState.Data(old.copy(head = o.head))
+                                        // 图是按地址缓存的：新旧两个地址都清掉，页面上画的一定是重新取的
+                                        io.github.deserthouse.sdgun.core.image.SdImages.evict(old.head)
+                                        io.github.deserthouse.sdgun.core.image.SdImages.evict(
+                                            io.github.deserthouse.sdgun.core.image.avatarUrlFor(o.head, old.userId))
+                                    }
+                                }
+                                is io.github.deserthouse.sdgun.feature.account.EditOutcome.Refused ->
+                                    avatarError = o.reason       // 确认框留着，可以取消或再试
+                                io.github.deserthouse.sdgun.feature.account.EditOutcome.Unknown -> {
+                                    avatarPending = null
+                                    editNotice = io.github.deserthouse.sdgun.feature.account.avatarNotice(o)
+                                    profileReload++
+                                }
+                                io.github.deserthouse.sdgun.feature.account.EditOutcome.Done -> {}
+                            }
+                        }
+                    }
+                    val avatarPreviewBmp = avatarPending?.let { bytes ->
+                        remember(bytes) { io.github.deserthouse.sdgun.feature.account.avatarPreview(bytes) }
                     }
                     ProfilePage(
                         state = pState,
@@ -1198,9 +1533,60 @@ onReplyToQuote = { pid -> openReply(pid) },
                             (it.value as? ProfileRepository.UserProfile)?.webSessionUrl
                         },
                         onOpenWebSession = { url -> openLink(url) },
+                        notice = editNotice,
+                        onOpenReplies = { navController.navigate("profile/replies") },
+                        onEditSign = { signError = null; signOpen = true },
+                        onChangeAvatar = { pickAvatar() },
+                        onDismissNotice = { editNotice = null },
                     )
+                    if (signOpen) {
+                        io.github.deserthouse.sdgun.feature.account.SignEditDialog(
+                            initial = ((pState as? UiState.Data<*>)?.value as? ProfileRepository.UserProfile)
+                                ?.sign.orEmpty(),
+                            busy = signBusy,
+                            error = signError,
+                            onDismiss = { signOpen = false },
+                            onSubmit = { submitSign(it) },
+                        )
+                    }
+                    if (avatarPending != null) {
+                        io.github.deserthouse.sdgun.feature.account.AvatarConfirmDialog(
+                            preview = avatarPreviewBmp,
+                            busy = avatarBusy,
+                            error = avatarError,
+                            onDismiss = { avatarPending = null },
+                            onConfirm = { uploadAvatar(avatarPending!!) },
+                        )
+                    }
                 }
             }
+        }
+        // ── A-11：我的回复（userReplyList 分页；合成三态与其它个人页同一套开关）──
+        composable("profile/replies") {
+            val token by prefs.apiToken.collectAsState()
+            val profileFake by prefs.profileFake.collectAsState()
+            val pager = repliesVms.getOrCreate("$token|$profileFake") {
+                io.github.deserthouse.sdgun.feature.profile.MyRepliesPager(pageScope) { page ->
+                    when (profileFake) {
+                        "data" -> ProfileRepository.PrivateResult.Ok(io.github.deserthouse.sdgun.feature.profile.syntheticMyReplies(page))
+                        "empty" -> ProfileRepository.PrivateResult.Ok(emptyList())
+                        "error" -> ProfileRepository.PrivateResult.Failed
+                        else -> if (token.isBlank()) ProfileRepository.PrivateResult.AuthExpired
+                        else ProfileRepository.fetchMyReplies(token, page)
+                    }
+                }
+            }
+            LaunchedEffect(pager) { pager.ensureStarted() }
+            io.github.deserthouse.sdgun.feature.profile.MyRepliesPage(
+                state = pager.state,
+                loading = pager.loading,
+                hasMore = pager.hasMore,
+                onBack = { navController.popBackStack() },
+                // 点一行进帖子并定位到那条回复（接口的 id 就是楼层号）；没有楼层号的只进帖子
+                onOpen = { row -> openThread(row.tid, row.pid.takeIf { it > 0 }) },
+                onRetry = { pager.retry() },
+                onLoadMore = { pager.loadMore() },
+            )
         }
         // ── U3-b（F18/19）：访客/历史/关注/收藏（合成先行，off=真实读链）──
         composable("profile/people/{kind}?uid={uid}") { entry ->
@@ -1609,6 +1995,9 @@ onReplyToQuote = { pid -> openReply(pid) },
                 loadingMore = convConvLoading,
                 onLoadMore = { convLoadMoreTick++ },
                 peerUid = peerUid,
+                synthetic = profileFake == "data",
+                // A-08：消息里的链接走站内分流（域内→壳内浏览，域外→系统浏览器）
+                onOpenUrl = { url -> openLink(url) },
             )
             if (sendVerify) {
                 androidx.compose.material3.AlertDialog(
@@ -1863,6 +2252,8 @@ onReplyToQuote = { pid -> openReply(pid) },
         // ── Q5（A1-10）：搜索原生页（圈子 allTopicSearch + 用户 userSearch；帖子=H5 桥接）──
         composable("search") {
             val searchToken by prefs.apiToken.collectAsState()
+            // A-10：合成模式下用户搜索给合成结果（两个带头像地址、一个没有），只为上机核对头像显示
+            val searchFake by prefs.profileFake.collectAsState()
             io.github.deserthouse.sdgun.feature.community.SearchPage(
                 onBack = { navController.popBackStack() },
                 onOpenUrl = { url -> openLink(url) },
@@ -1872,8 +2263,12 @@ onReplyToQuote = { pid -> openReply(pid) },
                         .searchTopics(searchToken, kw)
                 },
                 searchUsers = { kw ->
-                    io.github.deserthouse.sdgun.data.repository.ProfileRepository
-                        .searchUsers(searchToken, kw)
+                    if (BuildConfig.DEBUG && searchFake == "data") {
+                        io.github.deserthouse.sdgun.feature.community.syntheticSearchUsers()
+                    } else {
+                        io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                            .searchUsers(searchToken, kw)
+                    }
                 },
             )
         }
@@ -2016,6 +2411,9 @@ private fun TabShell(
     activeIdx: Int,
     onTab: (Int) -> Unit,
     onSearch: () -> Unit = {},
+    // A-09：「消息」上的未读（底栏 / 宽屏侧栏同一份）
+    unreadCount: Int = 0,
+    unreadDot: Boolean = false,
     // A28-03 单一壳契约：顶栏只此一层——页级标题/动作经此槽传入，
     // 页内 Scaffold 一律不再持有 TopAppBar（双顶栏曾在此叠出）
     title: String = "SDGun",
@@ -2040,7 +2438,10 @@ private fun TabShell(
                     },
                 )
             },
-            bottomBar = { AppBottomBar(activeIdx = activeIdx, onTab = onTab) },
+            bottomBar = {
+                AppBottomBar(activeIdx = activeIdx, onTab = onTab,
+                    unreadCount = unreadCount, unreadDot = unreadDot)
+            },
         ) { padding ->
             // R0-4（A31-S08）单一 inset 所有者：TabShell 顶栏是根页唯一 topBar，
             // content 消费完整 padding（旧只消费 bottom=根页首行被顶栏盖，审查实锤）。
@@ -2050,7 +2451,8 @@ private fun TabShell(
     } else {
         Row(Modifier.fillMaxSize()) {
             io.github.deserthouse.sdgun.core.designsystem.AppSideRail(
-                activeIdx = activeIdx, onTab = onTab)
+                activeIdx = activeIdx, onTab = onTab,
+                unreadCount = unreadCount, unreadDot = unreadDot)
             Scaffold(
                 modifier = Modifier.weight(1f),
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -2087,6 +2489,7 @@ fun convBubbles(
                 text = row.content,
                 time = row.timeText ?: "",
                 me = row.uid > 0 && row.uid == myUid,
+                id = row.mid,
             )
         }
     )

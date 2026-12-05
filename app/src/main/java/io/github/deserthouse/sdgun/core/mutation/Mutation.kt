@@ -11,7 +11,11 @@ import java.net.URLEncoder
  * 写操作种类（G4，端点=tests/probe_out_login/write_catalog_static.json 静态编目）。
  */
 enum class MutationKind(val url: String) {
-    /** 回帖：POST 表单 tid/reply_id/circle_id/content/video/auth/users */
+    /**
+     * 回帖：POST 表单 tid / reply_id（引用的楼层，没有就空）/ circle_id（帖子所在板块的 fid）/ content（纯文字，
+     * 表情是 {:名字:}）/ image（图片附件编号逗号串；带视频时 video=视频编号、image=封面编号）/ users（@ 了人才带）。
+     * 2026-12-05 按 jadx CommonCommentActivity → FroumFriendsDataView 复核；没有 auth。
+     */
     REPLY("https://mag1.sdgun.net/mag/circle/v1/Forum/replyAdd"),
 
     /** 点赞：POST 表单 content_id（楼层 pid 或主楼 pid） */
@@ -21,9 +25,10 @@ enum class MutationKind(val url: String) {
     COLLECT("https://mag1.sdgun.net/mag/user/v1/User/userCollectAdd"),
 
     /**
-     * 发帖：POST 表单 title/content/fid/circle_id（jadx ThreadPostActivity.toPost 同构）；
+     * 发帖：POST 表单 title / content（内容块的 JSON 数组，见 PostContent）/ fid / circle_id（板块树节点的 id，
+     * 不是 fid，也不在 threadAddColumnInfoV2 的响应里）；选了分类才带 type_id，@ 了人才带 users（jadx ThreadPostActivity.toPost 同构）；
      * 编辑态另带 tid+modthreadkey（→editContent 端点，本版不做编辑 UI——modthreadkey 取值链未实测）；
-     * auth=同盾参数未复刻（B2 先例：不假称可用），真实提交验收=用户 MANUAL。
+     * auth=同盾参数本站未配（partner_key 为空时不带），真实提交验收=用户 MANUAL。
      */
     THREAD_POST("https://mag1.sdgun.net/mag/circle/v1/Forum/threadAdd"),
 
@@ -251,6 +256,7 @@ class FakeMutationGateway(private val branch: String) : MutationGateway {
 
     override suspend fun execute(request: MutationRequest): MutationResult =
         withContext(Dispatchers.IO) {
+            traceFakeRequest(request)
             Thread.sleep(400) // 模拟 RTT，让 Submitting 态可见
             when (branch) {
                 "reject" -> MutationResult.Rejected(403, "假服务：权限不足（模拟）")
@@ -258,4 +264,15 @@ class FakeMutationGateway(private val branch: String) : MutationGateway {
                 else -> MutationResult.Confirmed("假服务受理：${request.kind.name}")
             }
         }
+}
+
+/**
+ * 假服务收到的请求留一行痕（logcat，标签 SdMutation）：装机走查据此核对页面上发出去的参数——
+ * circle_id 取的是不是板块树、正文是不是内容块、附件编号对不对得上。只在调试包的假服务模式下写，
+ * 不带令牌。JVM 单测里 android.util.Log 不可用，包一层 runCatching。
+ */
+fun traceFakeRequest(request: MutationRequest) {
+    runCatching {
+        android.util.Log.d("SdMutation", "fake ${request.kind}: ${request.params}")
+    }
 }
