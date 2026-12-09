@@ -179,7 +179,8 @@ fun BoardPage(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text("该板块暂无帖子", style = MaterialTheme.typography.bodyLarge)
+                    // 选了分类之后一条都没有时写分类的那句（BoardViewModel 给的 message）；这句原来写死，分类的提示到不了屏上
+                    Text(state.message ?: "该板块暂无帖子", style = MaterialTheme.typography.bodyLarge)
                 }
 
                 is UiState.RetryableError -> Column(

@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference
  * 翻过末页 = `{"success":true,"list":[]}`；业务失败 = `{"success":false,"code":0,"msg":"…"}`。
  */
 class FocusFailureStatesTest {
-    private val lane = FocusChannel.SHOWCASE
+    private val lane = FocusChannel.TODAY_NEW
 
     /** 一页合法内容：编号 [ids]，每条都是论坛帖（type=2），作者编号 7 */
     private fun page(vararg ids: Long): String = """{"success":true,"cat_name":"晒照","list":[""" +

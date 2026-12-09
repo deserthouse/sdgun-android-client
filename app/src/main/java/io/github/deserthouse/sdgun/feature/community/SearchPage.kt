@@ -212,7 +212,8 @@ fun SearchPage(
                                     BoardIcon(url = row.icon, fallbackName = row.name)
                                 },
                                 headlineContent = { Text(row.name) },
-                                supportingContent = { row.link?.let { Text(it, maxLines = 1) } },
+                                // 行下面的小字：板块树里找出来的板块写它所在的分组，站方圈子搜索的结果写 link
+                                supportingContent = { (row.hint ?: row.link)?.let { Text(it, maxLines = 1) } },
                                 // WP3/A1104-S04：圈行真实点击（link→openLink 链=TargetParser 原生升级）；
                                 // 缺 link 诚实禁点
                                 modifier = Modifier.fillMaxWidth()

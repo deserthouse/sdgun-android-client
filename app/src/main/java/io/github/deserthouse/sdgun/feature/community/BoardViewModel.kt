@@ -163,10 +163,24 @@ class BoardViewModel(
                     // 失败：行、状态、页码都不动，只记下原因；重试取的还是这一页
                     appendError = "加载下一页失败，可重试"
                 }
-                pr.rows.isEmpty() -> {  // 空尾页原子收尾
-                    totalPages = page
-                    appendError = null
-                    listState = UiState.Data(BoardListRepository.PageResult(rows.toList(), page, totalPages))
+                pr.rows.isEmpty() -> {
+                    if (pr.page > page && pr.totalPages > pr.page) {
+                        // 选了分类、连看的这几页里一条这个分类的都没有、原始列表还没到头（BoardListRepository.filterTyped）：
+                        // 游标往前挪，行和状态的种类都不动，界面照样能再要下一页
+                        appendError = null
+                        page = pr.page; totalPages = pr.totalPages
+                        val cur = listState
+                        listState = if (cur is UiState.Stale<*>) {
+                            UiState.Stale(BoardListRepository.PageResult(rows.toList(), page, totalPages), cur.error)
+                        } else {
+                            UiState.Data(BoardListRepository.PageResult(rows.toList(), page, totalPages))
+                        }
+                    } else {
+                        // 空尾页原子收尾
+                        totalPages = page
+                        appendError = null
+                        listState = UiState.Data(BoardListRepository.PageResult(rows.toList(), page, totalPages))
+                    }
                 }
                 else -> {
                     page = pr.page
@@ -191,7 +205,7 @@ class BoardViewModel(
             pr == null -> UiState.RetryableError("板块加载失败")
             pr.authRequired -> UiState.AuthRequired
             pr.errorMsg != null -> UiState.RetryableError(pr.errorMsg)
-            pr.rows.isEmpty() -> UiState.Empty("该板块暂无帖子")
+            pr.rows.isEmpty() -> UiState.Empty(pr.emptyHint ?: "该板块暂无帖子")
             else -> {
                 page = pr.page; totalPages = pr.totalPages
                 rows.clear(); rows.addAll(pr.rows)

@@ -1,6 +1,8 @@
 package io.github.deserthouse.sdgun.data.repository
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -45,6 +47,8 @@ object BoardListRepository {
         val summary: String? = null,
         /** WP2-A：pics 数组计数（>1 行内角标；coverUrl=首图） */
         val picCount: Int = 0,
+        /** 这条帖子的分类编号（接口的 typeid；没有 = null）。板块页选了分类之后按它在客户端过滤，见 [filterTyped] */
+        val typeId: String? = null,
     )
 
     data class BoardMeta(
@@ -68,6 +72,8 @@ object BoardListRepository {
         val authRequired: Boolean = false,
         /** success=false 时的服务端消息（权限不足等） */
         val errorMsg: String? = null,
+        /** 一行都没有时界面写的那句话；null = 用默认的「该板块暂无帖子」（选了分类时是「这个分类最近没有帖子」） */
+        val emptyHint: String? = null,
     )
 
     /** 解析 forumView JSON → 行列表（纯函数，JVM 可测） */
@@ -101,6 +107,7 @@ object BoardListRepository {
                     applaudCount = r.optString("applaud_count").takeIf { it.isNotBlank() && it != "null" },
                     summary = r.optString("des").takeIf { it.isNotBlank() && it != "null" },
                     picCount = r.optJSONArray("pics")?.length() ?: 0,
+                    typeId = r.optString("typeid").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
         } catch (e: Exception) {
@@ -201,20 +208,98 @@ object BoardListRepository {
         }
     }
 
-    fun listUrl(fid: Long, page: Int, order: String, typeId: String = ""): String =
+    /**
+     * 列表地址。不带分类：站方的 forumView 不按 typeid 筛（2026-12-09 实测——带不带 typeid、换 sortid / filter 写法、
+     * v1 / v2，回的都是同一批；官方 App 用的 sortid 在这里回 0 条），选了分类之后在客户端过滤，见 [filterTyped]。
+     */
+    fun listUrl(fid: Long, page: Int, order: String): String =
         buildString {
             append("$BASE/forumView?fid=$fid&p=$page")
             if (order.isNotBlank()) append("&order=$order")
-            if (typeId.isNotBlank()) append("&typeid=$typeId")
         }
 
     fun detailUrl(fid: Long): String = "$BASE/forumDetail?fid=$fid"
 
+    /** 分类筛选一次要凑够几条（和一页差不多）；一次最多连看几页原始列表（每页二十来条） */
+    const val FILTER_TARGET = 20
+    const val FILTER_MAX_PAGES = 10
+
+    /** 选了分类、一条都没凑到时界面写的话（没选分类时是「该板块暂无帖子」） */
+    const val FILTER_EMPTY_TEXT = "这个分类最近没有帖子"
+
+    /**
+     * 选了分类之后的一页：应用自己按行的 typeid 从原始列表里挑（站方接口不筛，见 [listUrl]）。
+     * [raw] 是按页码排好的原始页（第 i 项 = 第 firstPage + i 页），看到空页算列表到头。
+     * 返回的 page = 看到的最后一页的页码（下一次从它后面接着看）；totalPages 按原始列表算：
+     * 到头了 = 最后一页的页码，没到头 = 还能往后翻。纯函数，JVM 可测。
+     */
+    fun filterTyped(typeId: String, firstPage: Int, raw: List<List<ThreadRow>>): PageResult {
+        val picked = ArrayList<ThreadRow>()
+        var last = firstPage
+        var ended = false
+        for ((i, page) in raw.withIndex()) {
+            last = firstPage + i
+            if (page.isEmpty()) {
+                ended = true
+                last -= 1 // 空页不算看过的一页
+                break
+            }
+            picked.addAll(page.filter { it.typeId == typeId })
+            if (picked.size >= FILTER_TARGET) break
+        }
+        return PageResult(
+            rows = picked,
+            page = last.coerceAtLeast(1),
+            totalPages = (if (ended) last else last + 1).coerceAtLeast(1),
+            emptyHint = FILTER_EMPTY_TEXT,
+        )
+    }
+
+    /**
+     * 一页。没选分类 = 原始的一页。选了分类 = 从 [page] 起连看几页原始列表，挑出这个分类的帖子凑成一批（见 [typedPage]）。
+     * null 代表传输层失败。
+     */
     suspend fun fetchPage(
         fid: Long, page: Int, order: String = "", typeId: String = "",
     ): PageResult? = withContext(Dispatchers.IO) {
+        typedPage(typeId, page) { p -> fetchRawPage(fid, p, order) }
+    }
+
+    /**
+     * 选了分类时怎么从原始列表里凑一页（纯逻辑，不起网络；[fetch] = 取某一页原始列表，JVM 可测）。
+     * 没选分类、第一页就是空的或被站方拒绝 = 原样返回。否则从 [page] 起一页页往后看，挑出这个分类的帖子（见 [filterTyped]），
+     * 凑够 [FILTER_TARGET] 条、列表到头（空页）或看满 [FILTER_MAX_PAGES] 页就停。
+     * 后面的页取不到（传输失败，或者站方拒绝了这一页）：前面已经凑到了的照用、那一页下次再取；一条都没凑到就按「这一页没取到」
+     * 报（null）——没看过的页里有没有这个分类的帖子不知道，不能写成「这个分类最近没有帖子」。
+     */
+    suspend fun typedPage(
+        typeId: String,
+        page: Int,
+        fetch: suspend (Int) -> PageResult?,
+    ): PageResult? {
+        val first = fetch(page) ?: return null
+        if (typeId.isBlank() || first.authRequired || first.errorMsg != null || first.rows.isEmpty()) return first
+        val raw = arrayListOf(first.rows)
+        var matched = first.rows.count { it.typeId == typeId }
+        for (i in 1 until FILTER_MAX_PAGES) {
+            if (matched >= FILTER_TARGET) break
+            currentCoroutineContext().ensureActive() // 换了筛选之后不再往后看
+            val pr = fetch(page + i)
+            if (pr == null || pr.authRequired || pr.errorMsg != null) {
+                if (matched == 0) return null
+                break // 这一段路断了：前面的页照用，这一页下次再取
+            }
+            raw += pr.rows
+            if (pr.rows.isEmpty()) break // 列表到头
+            matched += pr.rows.count { it.typeId == typeId }
+        }
+        return filterTyped(typeId, page, raw)
+    }
+
+    /** 原始的一页（不带分类） */
+    private suspend fun fetchRawPage(fid: Long, page: Int, order: String): PageResult? = withContext(Dispatchers.IO) {
         try {
-            val conn = URL(listUrl(fid, page, order, typeId)).openConnection() as HttpURLConnection
+            val conn = URL(listUrl(fid, page, order)).openConnection() as HttpURLConnection
             conn.connectTimeout = 12000
             conn.readTimeout = 15000
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
@@ -268,6 +353,37 @@ object BoardListRepository {
         val name: String,
         val icon: String?,
         val link: String?,
+        /** 行下面那行小字；null = 显示 link（站方圈子搜索的结果行原来就是这样） */
+        val hint: String? = null,
+    )
+
+    /**
+     * 按板块名找板块（对照官方清单打勾，审查报告 §十七 D3）：站方的圈子搜索 allTopicSearch 对真实关键词都回 0 条，
+     * 「搜索圈子」页签原来永远「未找到相关圈子」。板块的名字、编号、图标都在板块树里，自己找：
+     * 名字含关键词（不分大小写）的板块，按树里的顺序，同一个板块只留一个，最多 [limit] 个。返回 (分组名, 板块)。
+     * 纯函数，JVM 可测。
+     */
+    fun searchBoardsByName(
+        groups: List<BoardRepository.Group>,
+        keyword: String,
+        limit: Int = 20,
+    ): List<Pair<String, BoardRepository.Board>> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        return groups.asSequence()
+            .flatMap { g -> g.boards.asSequence().map { g.name to it } }
+            .filter { (_, b) -> b.name.contains(kw, ignoreCase = true) }
+            .distinctBy { (_, b) -> b.fid }
+            .take(limit)
+            .toList()
+    }
+
+    /** 搜出来的一条结果 = 板块树里的一个板块；点进去是原生板块页（路由与 circleTree 的 link 同一个写法）。行下面的小字写它所在的分组 */
+    fun boardSearchRow(group: String, board: BoardRepository.Board) = TopicSearchRow(
+        name = board.name,
+        icon = board.iconUrl,
+        link = "shuidan://forumThreadList?fid=${board.fid}",
+        hint = group,
     )
 
     /** 纯函数解析（S05 口径：null=失败/拒绝/未知信封；合法空=空列表） */

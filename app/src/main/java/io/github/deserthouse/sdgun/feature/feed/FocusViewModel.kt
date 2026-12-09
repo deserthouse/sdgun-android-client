@@ -47,7 +47,7 @@ class FocusViewModel(
     val stateOf: Map<FocusChannel, StateFlow<UiState<List<NewsItem>>>> = channelStates
         .mapValues { it.value }
 
-    var currentChannel: FocusChannel = FocusChannel.LATEST
+    var currentChannel: FocusChannel = FocusChannel.WUYU
         private set
 
     private val nextPage = FocusChannel.entries.associateWith { AtomicInteger(1) }

@@ -464,7 +464,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     // 下拉刷新照旧回第 1 页
     val focusScope = rememberCoroutineScope()
     val focusVm = remember { FocusViewModel(FocusRepository(), focusScope) }
-    var focusChannel by remember { mutableStateOf(FocusChannel.LATEST) }
+    var focusChannel by remember { mutableStateOf(FocusChannel.WUYU) }
     val focusListStates = FocusChannel.entries.associateWith {
         androidx.compose.foundation.lazy.rememberLazyListState()
     }
@@ -2285,8 +2285,14 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onOpenUrl = { url -> openLink(url) },
                 onOpenUser = { uid -> if (uid > 0) navController.navigate("user/$uid") },
                 searchTopics = { kw ->
-                    io.github.deserthouse.sdgun.data.repository.BoardListRepository
-                        .searchTopics(searchToken, kw)
+                    // 先按板块名在板块树里找（游客也行）——站方的圈子搜索对真实关键词都回 0 条，这个页签原来永远
+                    // 「未找到相关圈子」（对照官方清单打勾，审查报告 §十七 D3）；站方的圈子结果接在后面，两边都取不到才算失败
+                    val repo = io.github.deserthouse.sdgun.data.repository.BoardListRepository
+                    val boards = repo.searchBoardsByName(
+                        io.github.deserthouse.sdgun.data.repository.BoardRepository.fetchTreeCached(), kw,
+                    ).map { (group, board) -> repo.boardSearchRow(group, board) }
+                    val topics = repo.searchTopics(searchToken, kw)
+                    if (topics == null && boards.isEmpty()) null else boards + topics.orEmpty()
                 },
                 searchUsers = { kw ->
                     if (BuildConfig.DEBUG && searchFake == "data") {

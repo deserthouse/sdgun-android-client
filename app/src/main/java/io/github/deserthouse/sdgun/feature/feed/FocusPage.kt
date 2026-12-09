@@ -1,12 +1,14 @@
 package io.github.deserthouse.sdgun.feature.feed
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,14 +19,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -45,6 +50,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -422,22 +429,70 @@ private fun CardImage(url: String, modifier: Modifier, maxEdge: Int, description
     ) {}
 }
 
+/**
+ * 频道条：五个页签（名字 + 选中的那个底下一条横线 + 一行细分割线，和搜索页的页签一个样子）。
+ * 站点给这几个分类起的就是「页签名」，官方客户端也是当页签画的（`tests/va7/off_L0.png`：无余 / 今日新帖 /
+ * 玩具交易 / 卫星 / 引导入门）。2026-12-09 之前这里是五个 FilterChip：名字是自己起的两个字，一排放得下；
+ * 换成站点的名字之后一排放不下，第五个被屏幕边裁掉半个字（读 `av18_b1b_channel_names.png` 发现的）。
+ * 没有直接用 M3 的 TabRow：它把五个页签平分屏宽，每个 82 dp，扣掉页签自己的留白放不下四个字的「今日新帖」。
+ * 这里页签按名字的宽度排（五个合计约 374 dp，411 dp 的屏放得下）；放不下的时候（窄屏、大字号）这一行能左右滑。
+ */
 @Composable
 private fun ChannelBar(
     channels: List<FocusChannel>,
     current: FocusChannel,
     onSelect: (FocusChannel) -> Unit,
 ) {
-    androidx.compose.foundation.lazy.LazyRow(
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+        ) {
+            channels.forEach { ch ->
+                ChannelTab(ch.label, selected = ch == current, onClick = { onSelect(ch) })
+            }
+        }
+        HorizontalDivider(
+            Modifier.fillMaxWidth(),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}
+
+/**
+ * 一个页签：名字左右各留 10 dp，高 47 dp（名字一行 + 上下各 12 dp + 3 dp 的线）；选中的那条线是主题色，没选中时透明。
+ */
+@Composable
+private fun ChannelTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bring = remember { BringIntoViewRequester() }
+    LaunchedEffect(selected) {
+        // 这一行要滑才看得全的时候，选中的页签自己滑进屏里（页签还没挂上的时候它会抛，忽略）
+        if (selected) runCatching { bring.bringIntoView() }
+    }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier
+            .width(IntrinsicSize.Max)
+            .bringIntoViewRequester(bring)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        items(channels, key = { it.catId }) { ch ->
-            FilterChip(
-                selected = ch == current,
-                onClick = { onSelect(ch) },
-                label = { Text(ch.label) },
+        Box(Modifier.padding(horizontal = 10.dp, vertical = 12.dp)) {
+            Text(
+                label,
+                color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
             )
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(if (selected) colors.primary else Color.Transparent),
+        )
     }
 }

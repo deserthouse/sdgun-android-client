@@ -47,7 +47,9 @@ import io.github.deserthouse.sdgun.data.repository.ProfileRepository
  * U3-b（F18/19）：访客/浏览历史/关注三列表页 + 收藏页（合成先行）。
  * 读接口在库（myVisitor/myViewUser/myFollowUserList）但真实数据需凭据——
  * 合成三态（设置 debug 区 profileFake）保证路由/权限/导航可走查，真实接入为增量。
- * 收藏读端点不在测绘（userCollectAdd 只证写面）——真实路径给诚实未接入态，不冒充空。
+ * 收藏页的真实读链（userCollectList，首页 / 加载更多 / 取消收藏）在 MainActivity 的 profile/collect 路由里，
+ * 这里只放它的夹具、空态文案和首屏判定。（2026-12-09 前这里还有一个没人调用的 collectLoader，写着「待接口接入」——
+ * 对照官方清单打勾时被它误导过一次，已删。）
  */
 
 enum class PeopleKind(val title: String) {
@@ -99,20 +101,6 @@ fun peopleLoader(
     }
 }
 
-/** 收藏装载器：读端点待测绘——真实路径=诚实未接入态（不冒充空/失败） */
-fun collectLoader(
-    token: String?,
-    fakeMode: String,
-): suspend () -> UiState<CollectPageData> = {
-    when {
-        fakeMode == "data" -> UiState.Data(CollectPageData(syntheticCollects()))
-        fakeMode == "empty" -> UiState.Empty(COLLECT_EMPTY_TEXT)
-        fakeMode == "error" -> UiState.RetryableError("（合成）加载失败，可重试")
-        token.isNullOrBlank() -> UiState.AuthRequired
-        else -> UiState.RetryableError("收藏列表读取待接口接入（真实数据暂不可读）")
-    }
-}
-
 /** A-3（AD03）：收藏空态的文案——真实读链与合成模式共用一句 */
 const val COLLECT_EMPTY_TEXT = "暂无收藏"
 
@@ -144,12 +132,6 @@ private fun syntheticPeople(kind: PeopleKind): List<ProfileRepository.PersonItem
         )
     }
 }
-
-private fun syntheticCollects(): List<CollectItem> = listOf(
-    CollectItem(0, "（合成）原载便携弓制作分享", "收藏于 2026-10-21"),
-    CollectItem(0, "（合成）新手入门：皮筋选购指南", "收藏于 2026-10-22"),
-    CollectItem(0, "（合成）比赛规则解读帖", "收藏于 2026-10-24"),
-)
 
 /** 通用八态渲染（F18/19 四页共用）：AuthRequired 给登录引导文案 */
 @OptIn(ExperimentalMaterial3Api::class)
