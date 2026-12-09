@@ -13,7 +13,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
@@ -27,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -168,6 +172,43 @@ object GalleryBitmapLoader {
             inFlight[cacheKey(target, url)]?.removeAll { it.first == reqId }
         }
     }
+
+    /** 批 A2 / A-13：「清除缓存」时清空内存里的位图（只丢引用、不 recycle） */
+    fun clearMemory() = cache.evictAll()
+
+    /** 取原图的字节（批 A2 / A-14：保存、分享用）。上限 [GalleryExport.MAX_BYTES]；回调在主线程，取不到给 null */
+    fun fetchBytes(url: String, onDone: (ByteArray?) -> Unit) {
+        pool.execute {
+            val bytes = runCatching {
+                val conn = URL(url).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000
+                conn.readTimeout = 20000
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16) Chrome/130.0.0.0 Mobile Safari/537.36")
+                try {
+                    if (conn.responseCode >= 400 || conn.contentLength > GalleryExport.MAX_BYTES) null
+                    else readCapped(conn.inputStream, GalleryExport.MAX_BYTES)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            main.post { onDone(bytes) }
+        }
+    }
+
+    /** 最多读 [cap] 个字节；超了返回 null（与查看器解码用的那一套上限一致） */
+    internal fun readCapped(stream: java.io.InputStream, cap: Int): ByteArray? {
+        val buf = java.io.ByteArrayOutputStream()
+        val chunk = ByteArray(65536)
+        var total = 0
+        while (true) {
+            val n = stream.read(chunk)
+            if (n < 0) break
+            total += n
+            if (total > cap) return null
+            buf.write(chunk, 0, n)
+        }
+        return buf.toByteArray()
+    }
 }
 
 @Composable
@@ -177,6 +218,56 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
     val urls = remember(data) {
         data.urls.map { io.github.deserthouse.sdgun.feature.thread.originalImageUrl(
             io.github.deserthouse.sdgun.feature.thread.resolveImageUrl(it)) }
+    }
+    // 批 A2 / A-14：保存、分享。存和分享的都是原图的字节（解码出来的位图降过采样，不能存）。
+    // 取字节、落盘都不挂在组合的协程上：用户点了保存又把查看器关掉，文件照样存完；回来更新提示时组合已经不在，写状态是空操作。
+    // 提示说的是「刚才那张」，不跟着页码走
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var exporting by remember { mutableStateOf(false) }
+    var exportNote by remember { mutableStateOf<String?>(null) }
+    fun export(save: Boolean, url: String) {
+        if (exporting) return
+        exporting = true
+        exportNote = null
+        GalleryBitmapLoader.fetchBytes(url) { bytes ->
+            val mime = bytes?.let { GalleryExport.sniffMime(it) }
+            when {
+                bytes == null -> {
+                    exporting = false
+                    exportNote = "原图没取到（超过 12 MB 或网络不通），请再试一次"
+                }
+                mime == null -> {
+                    exporting = false
+                    exportNote = "认不出这张图的格式，没有保存"
+                }
+                else -> {
+                    val name = GalleryExport.fileNameFor(url, mime, GalleryExport.digest(bytes))
+                    // 分享：后台只落盘，面板在主线程拉起
+                    var staged: java.io.File? = null
+                    GalleryExport.inBackground(
+                        {
+                            if (save) {
+                                GalleryExport.saveToPictures(context.contentResolver, bytes, name, mime) != null
+                            } else {
+                                staged = GalleryExport.writeStaged(GalleryExport.shareDir(context), bytes, name)
+                                true
+                            }
+                        },
+                    ) { ok ->
+                        exporting = false
+                        if (!save && ok && staged != null) {
+                            context.startActivity(GalleryExport.shareIntent(GalleryExport.shareUri(context, staged!!), mime))
+                        }
+                        exportNote = when {
+                            !ok && save -> "保存失败，请再试一次"
+                            !ok && !save -> "打不开分享面板"
+                            save -> "已保存到相册的「SDGun」文件夹"
+                            else -> null
+                        }
+                    }
+                }
+            }
+        }
     }
     Dialog(
         onDismissRequest = onClose,
@@ -259,14 +350,36 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
             ) {
                 Icon(Icons.Filled.Close, contentDescription = "关闭", tint = androidx.compose.ui.graphics.Color(0xFFE6E9F2))
             }
-            Text(
-                "${pagerState.currentPage + 1} / ${data.urls.size}",
-                style = MaterialTheme.typography.labelLarge,
-                color = androidx.compose.ui.graphics.Color(0xFFE6E9F2),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp),
-            )
+            // A-14：底部一行——保存、分享在左，序号在右
+            Row(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val light = androidx.compose.ui.graphics.Color(0xFFE6E9F2)
+                TextButton(
+                    onClick = { export(save = true, url = urls[pagerState.currentPage]) },
+                    enabled = !exporting,
+                ) { Text("保存", color = light) }
+                TextButton(
+                    onClick = { export(save = false, url = urls[pagerState.currentPage]) },
+                    enabled = !exporting,
+                ) { Text("分享", color = light) }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${pagerState.currentPage + 1} / ${data.urls.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = light,
+                    modifier = Modifier.padding(end = 10.dp),
+                )
+            }
+            exportNote?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = androidx.compose.ui.graphics.Color(0xFFE6E9F2),
+                    modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 52.dp),
+                )
+            }
         }
     }
 }

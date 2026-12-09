@@ -8,6 +8,10 @@ package io.github.deserthouse.sdgun.core.model
 object DebugFaultStore {
     const val NEWS = "news"
     const val IMAGE = "image"
+    /** 网页板块页的列表增强取数（批 A2 ⑪：失败后自动再试一次，上机验证用） */
+    const val ENRICH = "enrich"
+    /** 「检查更新」的假应答（批 A2 A-13：available = 有新版本，fail = 连不上；上机验证用） */
+    const val UPDATE = "update"
     private const val FILE = "debug_faults"
 
     @Synchronized

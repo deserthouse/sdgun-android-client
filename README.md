@@ -12,6 +12,7 @@
 - **阅读舒适度**：网页文字大小调节（100%–140%）
 - **链接唤起**：点击论坛链接可直接进入本客户端
 - **容错**：页面加载失败时提供错误提示与一键重试
+- **图片**：点开看原图，可以保存到相册或交给其它应用分享
 - 支持登录、发帖与回帖。草稿保存在本机，提交后由论坛处理。
 
 ## 安装
@@ -24,12 +25,12 @@ Android 12+。从 [GitHub Releases](https://github.com/deserthouse/sdgun-android
 
 本客户端通过论坛服务读取内容，并按登录账号的权限提交帖子、回复与互动。论坛内容和商标归相应权利人所有。
 
-- **本机存储**包括界面偏好、账号会话、发帖和回复草稿，以及帖子阅读历史。WebView 另外管理自己的 Cookie 与缓存。
-- **网络与使用范围**　登录、浏览、上传和主动提交的内容会发往论坛。请遵守论坛规则，本项目按现状提供。
+- **本机存储**包括界面偏好、账号会话、发帖和回复草稿，以及帖子阅读历史。WebView 另外管理自己的 Cookie 与缓存；设置里的「清除缓存」清的是缓存（网页组件的 HTTP 缓存、缓存目录和内存里的图片），不动 Cookie、登录态、设置、草稿和阅读记录。图片查看器的「保存」只在你点了保存时，把那一张原图写进系统相册的 `SDGun` 文件夹；「分享」把那一张图交给系统分享面板。
+- **网络与使用范围**　登录、浏览、上传和主动提交的内容会发往论坛。请遵守论坛规则，本项目按现状提供。应用没有自己的服务器，不收集、不上传数据；「检查更新」只在你点了检查时，向 GitHub 的发布接口发一次不带任何信息的请求。
 
 - **非官方**：本应用与 SDGun 论坛及其运营方无任何关联，未获其授权或认可。
 
-**Data and affiliation.** This unofficial Android client reads and submits content through the forum. It stores preferences, session data, drafts and reading history locally. WebView also maintains cookies and cache. Forum actions use the signed-in account’s permissions.
+**Data and affiliation.** This unofficial Android client reads and submits content through the forum. It stores preferences, session data, drafts and reading history locally. WebView also maintains cookies and cache. Forum actions use the signed-in account’s permissions. The app has no server of its own and collects nothing. 保存 in the image viewer writes that one picture to the gallery's `SDGun` folder, and only when you tap it. 检查更新 sends one request without any information to the GitHub release API, and only when you tap it.
 
 *SDGun is a trademark of its respective owner; this project is not affiliated with it.*
 

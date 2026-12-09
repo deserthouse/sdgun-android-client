@@ -14,21 +14,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ModeEdit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +44,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +58,36 @@ import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.ThreadRepository
 import io.github.deserthouse.sdgun.feature.media.GalleryScreen
 import io.github.deserthouse.sdgun.web.GalleryData
+
+/**
+ * 批 A2 ⑦：底部回复入口现在能不能点。登录态要等主楼到了——对一篇自己看不见的帖子不该能回复
+ * （此前没有这个条件：主楼加载中、失败的页面上「回复」照旧可点）。游客的「登录后回复」只是去登录页，与主楼到没到无关。
+ */
+internal fun replyEntryEnabled(isLoggedIn: Boolean, opState: UiState<*>): Boolean =
+    !isLoggedIn || opState is UiState.Data<*>
+
+/** 批 A2 A-17：底部页码的文字。只有一页就没有页码（空串）；越界的当前页收进范围里 */
+internal fun pageLabel(page: Int, total: Int): String =
+    if (total <= 1) "" else "${page.coerceIn(1, total)}/$total"
+
+/**
+ * 批 A2 A-17：屏幕最上面可见的楼层在第几页。[floorIndex] 是它在楼层里的下标（列表开头的主楼头、主楼内容块、控制行不算）；
+ * 落在它们上面（下标 ≤ 0）是第 1 页；下标超出楼层（后面的页还在路上）按最后一楼算。
+ */
+internal fun visibleFloorPage(floorIndex: Int, floors: List<ThreadRepository.Floor>): Int {
+    if (floorIndex <= 0) return 1
+    return floors.getOrNull(floorIndex)?.page ?: floors.lastOrNull()?.page ?: 1
+}
+
+/**
+ * 列表里排在楼层前面的项数：主楼头一项 + 主楼内容 [contentItems] 项（连续的文字 / 表情合成一项，见 [groupInlineBlocks]）
+ * + 控制行；楼层是旧数据时（[stale]）前面还多一条横幅。定位与页码都按它换算楼层在列表里的下标。
+ *
+ * 2026-12-08 上机抓到：此前按主楼内容的**块数**算——正文带行内表情时，文字和表情在列表里合成了一项，下标却还按几块算，
+ * 比实际靠后。帖 4430255 翻到第 3 页停在了第 105 楼（那一页的第一楼是 104）；跳楼 / 深链定位用的是同一个式子，
+ * 从 A0 起就偏，一直没露出来是因为样本帖的主楼里没有行内表情。
+ */
+internal fun headItems(contentItems: Int, stale: Boolean): Int = 1 + contentItems + 1 + if (stale) 1 else 0
 
 /**
  * 帖子页（G2-A05 / A70-04 重排）：单 LazyColumn——主楼头+主楼内容块+楼层控制+楼层块+分页。
@@ -87,6 +125,10 @@ fun ThreadPage(
     /** Q1 跳楼：输入楼层号直达（VM 统一裁决：已加载即时定位/未加载跨页扫描） */
     jumpState: ThreadViewModel.JumpState = ThreadViewModel.JumpState.Idle,
     onJumpToFloor: (Int) -> Unit = {},
+    /** A-17：总页数（底部页码「n/N」的 N；只有一页时不显示页码） */
+    totalPages: Int = 1,
+    /** A-17：点页码 → 翻到第 n 页（VM 按当前的排序 / 只看楼主逐页加载到那一页，停到那一页的第一楼） */
+    onJumpToPage: (Int) -> Unit = {},
     /** Q1：VM 已命中待滚动的 pid（引用点击/深链 pid/跳楼命中共用一条通路） */
     locateRequest: Long? = null,
     onLocateHandled: () -> Unit = {},
@@ -133,6 +175,47 @@ fun ThreadPage(
         if (floorsState !is UiState.InitialLoading) waitForFloors = false
     }
 
+    // 主楼内容块只解析一次（页面主体的 Data 分支和底部页码都要用它：列表开头是 主楼头 + 主楼内容块 + 控制行）
+    val opData = (opState as? UiState.Data<ThreadRepository.ThreadOP>)?.value
+    val opBlocks = remember(opData?.pid, opData?.contentHtml) {
+        opData?.let { parseContentBlocks(it.pid, it.contentHtml) } ?: emptyList()
+    }
+    // 主楼内容在列表里的项（连续的文字 / 表情合成一项）。定位与页码按项数换算楼层下标，不按块数（见 [headItems]）
+    val opGroups = remember(opBlocks) { groupInlineBlocks(opBlocks) }
+    val head = headItems(opGroups.size, floorsState is UiState.Stale<*>)
+    // A-17：页码「n/N」——n 是屏幕最上面可见楼层所在的页（主楼可见时是 1）
+    val loadedFloors = (floorsState as? UiState.Data<ThreadRepository.FloorsPage>)?.value?.floors ?: emptyList()
+    val visiblePage = visibleFloorPage(floorsListState.firstVisibleItemIndex - head, loadedFloors)
+    var showPageDialog by remember { mutableStateOf(false) }
+    if (showPageDialog) {
+        var pageInput by remember { mutableStateOf("") }
+        val n = pageInput.toIntOrNull()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showPageDialog = false },
+            title = { Text("翻到第几页") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = pageInput,
+                    onValueChange = { v -> pageInput = v.filter { it.isDigit() }.take(4) },
+                    label = { Text("页码（1 ~ $totalPages）") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showPageDialog = false
+                        if (n != null) onJumpToPage(n)
+                    },
+                    enabled = n != null && n in 1..totalPages,
+                ) { Text("前往") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showPageDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
     // A24-02：结果未知核对对话框——显式确认后才允许重发
     verifyDialogFor?.let { pid ->
         androidx.compose.material3.AlertDialog(
@@ -153,22 +236,38 @@ fun ThreadPage(
     Scaffold(
         modifier = modifier,
         bottomBar = {
-            // G4 回复入口：游客引导登录（路由层跳转），登录态开编辑器
+            // A-17：三段——「写评论…」条 + 页码「n/N」+ 赞。G4 回复入口：登录态点开编辑器，游客引导登录（路由层跳转）；
+            // ⑦：主楼没到（加载中、失败）时登录态不可点
             Row(
                 Modifier.fillMaxWidth()
                     .navigationBarsPadding()
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(onClick = onReply, modifier = Modifier.weight(1f)) {
-                    Text(if (isLoggedIn) "回复" else "登录后回复")
+                CommentEntry(
+                    label = if (isLoggedIn) "写评论…" else "登录后回复",
+                    enabled = replyEntryEnabled(isLoggedIn, opState),
+                    onClick = onReply,
+                    modifier = Modifier.weight(1f),
+                )
+                if (totalPages > 1) {
+                    val label = pageLabel(visiblePage, totalPages)
+                    TextButton(
+                        onClick = { showPageDialog = true },
+                        modifier = Modifier.semantics {
+                            contentDescription = "翻页，当前第 $visiblePage 页，共 $totalPages 页"
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
                 // A3-3/X3-2：底部赞钮（高频拇指区；Pending 禁点）
-                androidx.compose.material3.OutlinedButton(
+                OutlinedButton(
                     onClick = { onApplaud(opPid) },
                     enabled = opPid > 0 && opApplaudState.phase != WriteUiPhase.Pending,
-                    modifier = Modifier.weight(1f),
                 ) {
                     Text(if (opApplauded) "已赞" else "赞")
                 }
@@ -217,10 +316,7 @@ fun ThreadPage(
 
             is UiState.Data<*> -> {
                 val op = (opState as UiState.Data<ThreadRepository.ThreadOP>).value
-                // 块解析在组合上下文完成（LazyListScope 内不能调 remember）
-                val opBlocks = remember(op.pid, op.contentHtml) {
-                    parseContentBlocks(op.pid, op.contentHtml)
-                }
+                // 块解析在组合上下文完成（LazyListScope 内不能调 remember）；opGroups / head 在页面顶层算好，底部页码用同一个项数
                 val opGroup = remember(opBlocks) { imageUrls(opBlocks) }
                 if (waitForFloors) {
                     // 带恢复位置的首布局：等楼层到了再摆列表（原因见上）
@@ -251,8 +347,8 @@ fun ThreadPage(
                     } ?: return@LaunchedEffect
                     val idx = list.indexOfFirst { it.pid == target }
                     if (idx >= 0) {
-                        // 项序：op_head(1) + 主楼内容块 + controls(1) + 楼层（WP5：Stale 横幅退役）
-                        floorsListState.animateScrollToItem(1 + opBlocks.size + 1 + idx)
+                        // 项序：op_head(1) + 主楼内容项 + controls(1) + 楼层（主楼内容几项见 [headItems]）
+                        floorsListState.animateScrollToItem(head + idx)
                         onLocateHandled()
                     }
                 }
@@ -313,7 +409,7 @@ fun ThreadPage(
                         )
                     }
                     // A0-5：文字与表情合成段落行内排，其余块各自渲染
-                    items(groupInlineBlocks(opBlocks), key = { it.first().key }) { part ->
+                    items(opGroups, key = { it.first().key }) { part ->
                         if (part[0] is ContentBlock.Text || part[0] is ContentBlock.Emotion) {
                             RichParagraph(part)
                         } else {
@@ -412,8 +508,51 @@ private fun FloorControls(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
             )
+            is ThreadViewModel.JumpState.PageFailed -> Text(
+                "第 ${js.page} 页没加载出来（同页已试过 3 次）",
+                Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
             ThreadViewModel.JumpState.Idle -> {}
         }
+    }
+}
+
+/** A-17：底部「写评论…」——看着像输入框的按钮（官方的形态）。不可点时整体变淡 */
+@Composable
+private fun CommentEntry(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(22.dp)
+    val faded = if (enabled) 1f else 0.45f
+    Row(
+        modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = faded), shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp)
+            .semantics { role = Role.Button },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Filled.ModeEdit,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

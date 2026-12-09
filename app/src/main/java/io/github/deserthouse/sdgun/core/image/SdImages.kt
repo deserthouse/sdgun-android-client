@@ -106,12 +106,51 @@ object SdImages {
         synchronized(failed) { failed.remove(key(u, maxEdge)) }
     }
 
+    /**
+     * 批次号：每清一次失败记录加一。屏上的图组件（[RemoteImage]）看着它——变了就把还空着的重新取。
+     * 下拉刷新（B1PullToRefresh）和刷新失败后的「重试」清记录时，不用每一页各自给图组件接线。
+     */
+    internal val retryEpoch = androidx.compose.runtime.mutableLongStateOf(0L)
+
+    /**
+     * 批 A2：清掉全部失败记录。列表的下拉刷新调——卡片上的图不叠「点击重试」，刷新就是手动重试：
+     * 自动重试用完还空着的图位，刷新之后立刻重新取（不清的话，一分钟内的刷新还是空着，
+     * 而且列表刷新前后是同一批行，图组件不会重建、也就不会再取）。
+     */
+    fun resetFailures() {
+        synchronized(failed) { failed.clear() }
+        retryEpoch.longValue++
+    }
+
+    /** 这个地址现在取之前要等多久（0 = 马上，负数 = 不再自动取）。只查表，不发请求；JVM 可测 */
+    internal fun retryWait(url: String, maxEdge: Int, now: Long): Long = synchronized(failed) {
+        val f = failed[key(url, maxEdge)] ?: return@synchronized 0L
+        retryDelayMs(f.count, now - f.at)
+    }
+
+    /** 记一次取图结果：取到清记录，没取到累计次数。取数的协程里调；JVM 测试直接调它摆失败记录 */
+    internal fun noteResult(url: String, maxEdge: Int, ok: Boolean, now: Long) {
+        val k = key(url, maxEdge)
+        synchronized(failed) {
+            if (ok) failed.remove(k) else {
+                val f = failed[k]
+                if (f == null) failed[k] = Failure(1, now) else {
+                    f.count++
+                    f.at = now
+                }
+            }
+        }
+    }
+
     /** 换了头像之后调一下：新旧两个地址只要还在缓存里就清掉，下次显示重新取（服务端若回同一个地址，也不会一直画旧图） */
     fun evict(url: String?) {
         val u = normalizeImageUrl(url) ?: return
         val prefix = "$u#"
         for (k in cache.snapshot().keys.filter { it.startsWith(prefix) }) cache.remove(k)
     }
+
+    /** 批 A2 / A-13：「清除缓存」时清空内存里的图片。只丢引用、不 recycle（正显示在屏幕上的位图还被各自的组合拿着） */
+    fun clearMemory() = cache.evictAll()
 
     /**
      * 取一张图。失败不会立刻返回：留在画面上的组件会按退避间隔再试，直到取到、自动重试用完，或者组件离开画面
@@ -122,26 +161,14 @@ object SdImages {
         val k = key(u, maxEdge)
         while (true) {
             cache.get(k)?.let { return it }
-            val wait = synchronized(failed) {
-                val f = failed[k] ?: return@synchronized 0L
-                retryDelayMs(f.count, android.os.SystemClock.elapsedRealtime() - f.at)
-            }
+            val wait = retryWait(u, maxEdge, android.os.SystemClock.elapsedRealtime())
             if (wait < 0) return null
             if (wait > 0) kotlinx.coroutines.delay(wait)
             // 失败记录是在真正发请求的那个协程里写的：同一张图同时有几个组件在等，也只算一次失败
             val job = lock.withLock {
                 inflight[k] ?: scope.async {
                     val b = fetch(u, maxEdge)
-                    synchronized(failed) {
-                        if (b != null) failed.remove(k) else {
-                            val f = failed[k]
-                            if (f == null) failed[k] = Failure(1, android.os.SystemClock.elapsedRealtime())
-                            else {
-                                f.count++
-                                f.at = android.os.SystemClock.elapsedRealtime()
-                            }
-                        }
-                    }
+                    noteResult(u, maxEdge, b != null, android.os.SystemClock.elapsedRealtime())
                     b
                 }.also { inflight[k] = it }
             }
@@ -157,7 +184,22 @@ object SdImages {
         }
     }
 
-    private fun fetch(url: String, maxEdge: Int): Bitmap? = try {
+    private fun fetch(url: String, maxEdge: Int): Bitmap? {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val bmp = fetchInner(url, maxEdge)
+        // 调试包：每次取图记一行（结果、耗时、主机、地址），上机探针量「图多久到齐」用，排查时也靠它分清取的是哪一张；
+        // 失败那行本来就带地址。正式包不记
+        if (io.github.deserthouse.sdgun.BuildConfig.DEBUG) {
+            android.util.Log.d(
+                "SdImages",
+                "done ${if (bmp != null) "ok" else "fail"} ${android.os.SystemClock.elapsedRealtime() - t0}ms " +
+                    runCatching { java.net.URL(url).host }.getOrDefault("?") + " " + url.take(90),
+            )
+        }
+        return bmp
+    }
+
+    private fun fetchInner(url: String, maxEdge: Int): Bitmap? = try {
         if (debugFailNext > 0) {
             debugFailNext--
             // 这份故障已经在活着的进程里用上了，落盘的那份只留给「注入后冷启」的情况，用掉就删
@@ -233,7 +275,8 @@ object SdImages {
 
 /**
  * 取到真图就画图；没给地址或还没取到时画 [fallback]。[modifier] 由调用方给尺寸与点击等语义。
- * 取不到时留在画面上会自动重试（见 [SdImages.load]）；[retryLabel] 给大图用——自动重试用完后在占位上叠「点击重试」。
+ * 取不到时留在画面上会自动重试（见 [SdImages.load]）；用完之后的手动重试是所在列表的下拉刷新（批 A2）。
+ * [retryLabel] 给大图用——自动重试用完后在占位上叠「点击重试」。
  * 小图（头像、表情、缩略图）不叠：它们多半本身就在一个可点的行里，点一下却变成重试会出乎意料。
  */
 @Composable
@@ -249,7 +292,9 @@ fun RemoteImage(
     var bmp by remember(url, maxEdge) { mutableStateOf(SdImages.peek(url, maxEdge)) }
     var failed by remember(url, maxEdge) { mutableStateOf(false) }
     var attempt by remember(url, maxEdge) { androidx.compose.runtime.mutableIntStateOf(0) }
-    LaunchedEffect(url, maxEdge, attempt) {
+    // 下拉刷新清了失败记录（[SdImages.resetFailures]）：批次号一变，还空着的图重新取；已经取到的不受影响
+    val epoch = SdImages.retryEpoch.longValue
+    LaunchedEffect(url, maxEdge, attempt, epoch) {
         if (bmp == null) {
             // 组件离开画面时这个协程被取消，走不到赋值——没有迟到回写
             val b = SdImages.load(url, maxEdge)

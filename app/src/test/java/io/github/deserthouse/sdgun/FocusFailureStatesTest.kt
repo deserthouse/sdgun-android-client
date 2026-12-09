@@ -213,6 +213,26 @@ class FocusFailureStatesTest {
         assertEquals("2", requestedPages().last())
     }
 
+    // 2026-12-09（批 A2 收尾读证据截图）：首页被整个换掉时界面让停在最上面的列表从新的第一张卡看，
+    // 依据是 Status.firstPageGen。追加下一页、刷新失败保旧卡都不算换首页
+    @Test
+    fun `firstPageGen 初次取到与刷新成功各加一 追加与失败不加`() = probe {
+        assertEquals(0, vm.status(lane).value.firstPageGen)
+        perform(page(71, 72)) { vm.load(lane) }
+        assertEquals("初次取到", 1, vm.status(lane).value.firstPageGen)
+        perform(page(81)) { vm.loadMore(lane) }
+        assertEquals(listOf(71L, 72L, 81L), vm.state(lane).value.ids())
+        assertEquals("追加下一页不算", 1, vm.status(lane).value.firstPageGen)
+        perform(businessFailure) { vm.load(lane) }
+        assertTrue(vm.state(lane).value is UiState.Stale)
+        assertEquals("刷新失败保旧卡不算", 1, vm.status(lane).value.firstPageGen)
+        perform(page(91, 92)) { vm.load(lane) }
+        assertEquals("刷新成功", 2, vm.status(lane).value.firstPageGen)
+        perform(legitEmpty) { vm.load(lane) }
+        assertTrue(vm.state(lane).value is UiState.Empty)
+        assertEquals("合法空页不是换首页（列表不显示）", 2, vm.status(lane).value.firstPageGen)
+    }
+
     @Test
     fun `刷新在途时指示器亮着 此时不能再发 结束后落下`() = probe {
         perform(page(71)) { vm.load(lane) }
@@ -324,6 +344,24 @@ class FocusFailureStatesTest {
         assertEquals("自动重试用完", -1L, SdImages.retryDelayMs(backoff.size + 1, 0))
         assertEquals(-1L, SdImages.retryDelayMs(backoff.size + 1, reset - 1))
         assertEquals("隔了一分钟：从头来", 0L, SdImages.retryDelayMs(backoff.size + 1, reset))
+    }
+
+    @Test
+    fun `取图的失败记录：自动重试用完就不再取；下拉刷新把记录清掉，马上重取`() {
+        val url = "https://picapp.sdgun.net/pic/a.jpg"
+        repeat(SdImages.BACKOFF_MS.size + 1) { SdImages.noteResult(url, 360, ok = false, now = 1_000L * (it + 1)) }
+        assertEquals("自动重试用完：不再自动取（卡片上也不摆「点击重试」）", -1L, SdImages.retryWait(url, 360, now = 10_000L))
+        val epoch = SdImages.retryEpoch.longValue
+        SdImages.resetFailures()
+        assertEquals("刷新之后：马上取", 0L, SdImages.retryWait(url, 360, now = 10_000L))
+        assertEquals("屏上的图组件是看批次号知道要重取的：清一次记录换一个号", epoch + 1, SdImages.retryEpoch.longValue)
+        // 失败一次要等第一个间隔；取到了记录就清掉
+        SdImages.noteResult(url, 360, ok = false, now = 900L)
+        assertEquals(SdImages.BACKOFF_MS[0] - 100, SdImages.retryWait(url, 360, now = 1_000L))
+        SdImages.noteResult(url, 360, ok = true, now = 1_100L)
+        assertEquals(0L, SdImages.retryWait(url, 360, now = 1_101L))
+        assertEquals("没取过的地址不用等", 0L, SdImages.retryWait("https://bbs.sdgun.com.cn/b.png", 256, now = 1_101L))
+        SdImages.resetFailures()
     }
 
     // ---------------- 帖子页主楼失败后原地重试（2026-12-03，一键套件里碰到：失败页只有「返回」） ----------------

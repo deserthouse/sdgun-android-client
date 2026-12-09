@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 批 A2 / A-14：FileProvider 对外开放的范围——只有缓存目录下的 shared/ 子目录（图片查看器「分享」时放原图的那一份）。
+     只留最新一份，每次分享前清掉上一次的（GalleryExport.writeStaged）。 -->
+<paths>
+    <cache-path
+        name="shared"
+        path="shared/" />
+</paths>

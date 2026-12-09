@@ -61,6 +61,8 @@ object ThreadRepository {
         val quotedPid: Long? = null,
         /** R7：视频附件 URL（非空=有视频，UI 给外链占位） */
         val videoUrl: String? = null,
+        /** A-17：这一楼在第几页（commentList 的 p）。底部页码「n/N」的 n 取屏幕最上面可见楼层的页号 */
+        val page: Int = 1,
     )
 
     data class FloorsPage(
@@ -134,6 +136,7 @@ object ThreadRepository {
                     ipLocation = f.optString("ip_address").takeIf { it.isNotBlank() && it != "null" },
                     videoUrl = f.optJSONArray("videos")?.optString(0)
                         ?.takeIf { it.startsWith("http") },
+                    page = page,
                 )
             }
             FloorsPage(

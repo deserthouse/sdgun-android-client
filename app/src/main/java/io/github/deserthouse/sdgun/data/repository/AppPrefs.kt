@@ -20,7 +20,8 @@ class AppPrefs(context: Context) {
     private val _debugBridge = MutableStateFlow(sp.getBoolean(KEY_DEBUG_BRIDGE, true))
     val debugBridge: StateFlow<Boolean> = _debugBridge
 
-    /** G4 假服务分支（debug 装机验证用）：off/confirm/reject/timeout——off=真端点 */
+    /** G4 假服务分支（debug 装机验证用）：off/confirm/reject/timeout/audit——off=真端点；
+     *  uploadfail（批 A2 ⑥）= 假传输一律失败，发帖 / 回复面板里走「上传失败 → 移掉任务 → 提示消失」 */
     private val _mutationFake = MutableStateFlow(sp.getString(KEY_MUTATION_FAKE, "off") ?: "off")
     val mutationFake: StateFlow<String> = _mutationFake
 

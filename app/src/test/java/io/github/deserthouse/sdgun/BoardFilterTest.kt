@@ -258,4 +258,37 @@ class BoardFilterTest {
         kotlinx.coroutines.delay(150)
         org.junit.Assert.assertEquals(1, metaCalls)
     }
+
+    // 2026-12-09（批 A2 收尾读证据截图）：首页被整个换掉时界面让停在最上面的列表回顶，依据是 firstPageGen。
+    // 追加下一页、刷新失败保旧行、同值不重拉，都不算换首页
+    @org.junit.Test
+    fun `firstPageGen 只在首页整个换掉时加一`() = kotlinx.coroutines.runBlocking {
+        var fail = false
+        val vm = BoardViewModel(
+            this,
+            fetchPage = { _, page, _, _ -> if (page == 1 && fail) null else rowPage(page, listOf((page * 10).toLong())) },
+            fetchMeta = { null },
+        )
+        org.junit.Assert.assertEquals(0, vm.firstPageGen)
+        vm.start(1)
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("初次取到", 1, vm.firstPageGen)
+        vm.loadMore(1)
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("追加下一页不算", 1, vm.firstPageGen)
+        fail = true
+        vm.refresh(1)
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("刷新失败保旧行不算", 1, vm.firstPageGen)
+        fail = false
+        vm.setFilter(1, "hot", "")
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("换排序后取到", 2, vm.firstPageGen)
+        vm.setFilter(1, "hot", "")
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("同值不重拉", 2, vm.firstPageGen)
+        vm.refresh(1)
+        kotlinx.coroutines.delay(150)
+        org.junit.Assert.assertEquals("刷新成功", 3, vm.firstPageGen)
+    }
 }

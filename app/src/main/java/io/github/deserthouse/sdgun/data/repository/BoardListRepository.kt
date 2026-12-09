@@ -56,6 +56,8 @@ object BoardListRepository {
         val postCount: String?,
         val orders: List<Pair<String, String>>, // value to label
         val threadTypes: List<Pair<String, String>>, // typeid to name
+        /** 批 A2 / A-16：板块简介（des）。游客的板块树里这个字段全是空的，只有这里有 */
+        val description: String? = null,
     )
 
     data class PageResult(
@@ -192,6 +194,7 @@ object BoardListRepository {
                 threadCount = d.optString("thread").takeIf { it.isNotBlank() },
                 postCount = d.optString("post").takeIf { it.isNotBlank() },
                 orders = orders, threadTypes = types,
+                description = d.optString("des").takeIf { it.isNotBlank() && it != "null" },
             )
         } catch (e: Exception) {
             null

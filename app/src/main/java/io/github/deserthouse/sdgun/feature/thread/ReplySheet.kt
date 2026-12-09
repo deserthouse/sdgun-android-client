@@ -80,12 +80,18 @@ fun ReplySheet(
         // OutcomeUnknown 后发送转两步确认（禁直发重试）
         var verifyAck by remember { mutableStateOf(false) }
         var showFaces by rememberSaveable { mutableStateOf(false) }
+        // 批 A2 ①：预览 / 编辑切换（与发帖面板同款：表情显示成图、选了的图显示缩略图）
+        var preview by rememberSaveable { mutableStateOf(false) }
         val localError = remember { mutableStateOf<String?>(null) }
 
         val text = content.text
         val hasMedia = uploadTasks.any { it.usable }
         val hasVideo = uploadTasks.any { it.kind == UploadKind.VIDEO }
         val hasImage = uploadTasks.any { it.kind == UploadKind.IMAGE }
+
+        // 批 A2 ⑥：本地校验提示只在点「发送」的那一刻成立——文字或上传任务的状态一变就清掉（与发帖面板同款）。
+        // 此前只在点发送时赋值、从不清：移掉失败的任务之后「有文件上传失败」那条还留在底下
+        LaunchedEffect(replyValidationKey(text, uploadTasks)) { localError.value = null }
 
         LaunchedEffect(insertMention) {
             val m = insertMention ?: return@LaunchedEffect
@@ -103,17 +109,30 @@ fun ReplySheet(
                     .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    if (targetLabel != null) "回复：$targetLabel" else "回复",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it; onDraftChange(content.text) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
-                    placeholder = { Text("说点什么…（草稿自动保存）") },
-                    enabled = state !is MutationState.Submitting,
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (targetLabel != null) "回复：$targetLabel" else "回复",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { preview = !preview }, enabled = state !is MutationState.Submitting) {
+                        Text(if (preview) "返回编辑" else "预览")
+                    }
+                }
+                if (preview) {
+                    ContentPreview(
+                        text = text, tasks = uploadTasks, keyPrefix = "rp",
+                        imageLabel = "回复图片", videoLabel = "回复视频",
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it; onDraftChange(content.text) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                        placeholder = { Text("说点什么…（草稿自动保存）") },
+                        enabled = state !is MutationState.Submitting,
+                    )
+                }
                 // 工具行：@、表情、选图、选视频（回复里图片和视频只能选一种，所以选了一种另一种就置灰）
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (onShowUserPicker != null) {
@@ -221,3 +240,10 @@ fun ReplySheet(
         }
     }
 }
+
+/**
+ * 批 A2 ⑥：本地校验提示的签名——正文、每个上传任务和它的状态。签名一变，上一条提示就不再成立（面板据此把提示清掉）；
+ * 同一任务的进度文字变了不算（上传中提示本来就该留着）。
+ */
+internal fun replyValidationKey(text: String, tasks: List<UploadTaskItem>): List<Any> =
+    listOf<Any>(text) + tasks.map { listOf(it.uuid, it.state) }

@@ -84,7 +84,10 @@ object ThemeInjector {
     }
 
     /** 应用脚本（S2-1）：CSS 资产经 jsString 嵌为 window.SDG_* 变量 + inject.js 主体。
-     *  幂等：inject.js 首行即 `if (window.SDG_APPLY) return;`，重复 evaluate 无副作用。 */
+     *  幂等：inject.js 首行即 `if (window.SDG_APPLY) return;`，重复 evaluate 无副作用。
+     *  这一份只是定义与监听器注册，不应用主题——主题由 [applyCall] 发起。相册点击、裂图重试与占位三个监听器看的是
+     *  脚本自己置位的 SDG_LIVE（2026-12-08，批 A2 ⑨）：所以主题开关关着时页面里也要有这一份，点图片才开得了查看器；
+     *  看得见的增强（频道条、工具条、头像封面回填等）仍只在主题生效时才有。 */
     fun applyScript(context: Context? = null): String =
         "window.SDG_RULES=" + jsString(asset(context, "base.css") + "\n" + asset(context, "rules.css")) + ";" +
             "window.SDG_HIDE=" + jsString(asset(context, "hide.css")) + ";" +

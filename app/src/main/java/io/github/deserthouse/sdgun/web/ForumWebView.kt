@@ -79,6 +79,9 @@ class WebState {
     }
 
     internal var webThemeEnabled: Boolean = true
+    /** 页面脚本的定义部分（监听器注册，不含主题应用）：主题开关开着关着都注入——
+     *  相册点击、裂图重试与占位不随开关停用（2026-12-08，批 A2 ⑨） */
+    internal var pageBaseJs: String = ""
     /** 页面加载完成时注入的完整主题脚本（applyScript+applyCall 组合，组合层生成） */
     internal var pageThemeJs: String = ""
     /** onPageStarted 阶段的提前压暗脚本（组合层按当前主题色生成） */
@@ -277,6 +280,10 @@ fun createForumWebView(
              *  onPageFinished 照旧再注入一次，两处幂等 */
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 webLog("commit visible gen=${state.navGeneration} theme=${state.webThemeEnabled}")
+                // 定义不随主题开关：关着也放进去（幂等；开着时下一份主题脚本的开头就是同一份定义）
+                if (state.pageBaseJs.isNotEmpty()) {
+                    view.evaluateJavascript(state.pageBaseJs, null)
+                }
                 if (state.webThemeEnabled && state.earlyApplyJs.isNotEmpty()) {
                     view.evaluateJavascript(state.earlyApplyJs, null)
                 }
@@ -300,17 +307,20 @@ fun createForumWebView(
                     // 注入脚本会把 <title> 换成页面自身的干净名称（站方标题是"品牌+板块+标题+SEO串"的拼接体）。
                     // 观察器的回写不触发 onReceivedTitle，故此处主动回读一次拿最终值。
                     val genTitle = state.navGeneration
-                    scheduleDelayed(view, 1200) {
-                        view.evaluateJavascript("document.title") { result ->
-                            // A-02 残余：evaluateJavascript 的结果回调同样晚于导航可达，需再校验
-                            if (state.destroyed || state.navGeneration != genTitle) return@evaluateJavascript
-                            val t = runCatching {
-                                org.json.JSONTokener(result).nextValue() as? String
-                            }.getOrNull()
-                            if (!t.isNullOrBlank()) state.title = t
+                        scheduleDelayed(view, 1200) {
+                            view.evaluateJavascript("document.title") { result ->
+                                // A-02 残余：evaluateJavascript 的结果回调同样晚于导航可达，需再校验
+                                if (state.destroyed || state.navGeneration != genTitle) return@evaluateJavascript
+                                val t = runCatching {
+                                    org.json.JSONTokener(result).nextValue() as? String
+                                }.getOrNull()
+                                if (!t.isNullOrBlank()) state.title = t
+                            }
                         }
+                    } else if (state.pageBaseJs.isNotEmpty()) {
+                        // 主题关着：只放定义。导航提交那一下没触发过的页面（预取、同文档恢复）在这里补上
+                        view.evaluateJavascript(state.pageBaseJs, null)
                     }
-                }
                 // 空壳探测（批次 A / A-07 收紧）：仅论坛首页判定（isForumlistUrl 把门，
                 // 板块页的空子版块区不参与）；服务器 200 但只回骨架时网络层无错误、覆盖层不触发。
                 if (url != null && state.loadError == null && isForumlistUrl(url)) {

@@ -32,6 +32,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.core.image.RemoteImage
@@ -50,15 +55,11 @@ fun SmileyPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
             .padding(vertical = 6.dp),
     ) {
-        Text("常用", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp))
+        PanelHeading("常用", PaddingValues(horizontal = 12.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 6.dp)) {
             items(Smilies.COMMON, key = { "c_${it.first}" }) { (name, _) -> SmileyCell(name, onPick) }
         }
-        Text("全部", style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        PanelHeading("全部", PaddingValues(horizontal = 12.dp, vertical = 4.dp))
         // 固定高度的网格：面板在可滚动的表单里自己滚，不会把发布钮顶出屏幕
         LazyVerticalGrid(
             columns = GridCells.Fixed(8),
@@ -67,6 +68,30 @@ fun SmileyPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
         ) {
             gridItems(Smilies.BUILT_IN, key = { "b_$it" }) { name -> SmileyCell(name, onPick) }
         }
+    }
+}
+
+/**
+ * 面板里的一行小标题（「常用」「全部」）。文字写在这一整行的节点上，这一行占满面板宽度，里面的文字不再单独是一个节点。
+ *
+ * 读屏树是按「有没有被后画的兄弟整个盖住」剪节点的（Compose 1.8.2）：网格滚上去半行时，那一行按触控范围上报，
+ * 伸到网格上沿之外约 118 px，会把紧挨在上面的这个标签整个盖掉——标签在屏上，读屏却走不到（2026-12-08 上机：
+ * 首行滚出 49 px 以上时，连取 20 次界面树都没有它）。这一行占满之后，格子的上报范围到不了它的左右两端，
+ * 两端各留一条，节点就一直在树里。写成外层节点合并内层文字不行：合并并不把文字并到外层节点上，被剪掉的仍是文字节点。
+ */
+@Composable
+private fun PanelHeading(label: String, padding: PaddingValues) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .semantics {
+                text = AnnotatedString(label)
+                heading()
+            },
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(padding).clearAndSetSemantics { })
     }
 }
 
@@ -94,7 +119,11 @@ private object LocalThumbCache {
     fun get(uri: String, video: Boolean): ImageBitmap? = cache.get(key(uri, video))
     fun put(uri: String, video: Boolean, bmp: ImageBitmap) = cache.put(key(uri, video), bmp)
     private fun key(uri: String, video: Boolean) = "$uri#${if (video) "v" else "i"}"
+    fun evictAll() = cache.evictAll()
 }
+
+/** 批 A2 / A-13：「清除缓存」时清空本地缩略图的内存缓存（只丢引用、不 recycle） */
+internal fun clearLocalThumbCache() = LocalThumbCache.evictAll()
 
 /**
  * 本地图片 / 视频某一帧的小缩略图（content Uri）。解不出来留一块同样大小的底色。

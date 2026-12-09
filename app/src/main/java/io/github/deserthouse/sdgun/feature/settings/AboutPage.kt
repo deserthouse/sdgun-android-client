@@ -61,9 +61,10 @@ fun AboutPage(
             Card {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("数据源", style = MaterialTheme.typography.titleSmall)
+                    // 批 A2 / A-13：此前写着「不修改服务器数据」，早已不是现状（发帖、回复都在走官方接口）
                     Text(
-                        "本客户端通过 SDGun 社区官方 API 获取内容，不修改服务器数据。\n" +
-                            "登录、阅读、发帖等操作与官方 App 使用相同端点。",
+                        "本客户端通过 SDGun 社区官方接口读取内容，不是官方出品。\n" +
+                            "登录、发帖、回复、点赞等操作与官方 App 使用相同的接口，只在你主动操作时发出。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

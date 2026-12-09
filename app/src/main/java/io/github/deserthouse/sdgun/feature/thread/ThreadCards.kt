@@ -180,7 +180,12 @@ private object PostImageCache {
     fun put(url: String, bmp: android.graphics.Bitmap) {
         cache.put(url, bmp)
     }
+
+    fun evictAll() = cache.evictAll()
 }
+
+/** 批 A2 / A-13：「清除缓存」时清空帖子图片的内存缓存（只丢引用、不 recycle） */
+internal fun clearPostImageCache() = PostImageCache.evictAll()
 
 @Composable
 fun PostImage(url: String, onClick: () -> Unit) {

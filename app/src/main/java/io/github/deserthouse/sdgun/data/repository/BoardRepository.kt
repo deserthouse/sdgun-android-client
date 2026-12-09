@@ -71,6 +71,41 @@ object BoardRepository {
         }
     }
 
+    // ── 批 A2 / A-16：「我的板块」与「已加入」──
+
+    /**
+     * 每一行「我的板块」对应哪个能打开的板块（要板块编号 fid 才进得去）。行里带板块编号的用它；
+     * 没带的按圈子编号在树里找；都对不上的行丢掉；同一个板块只留一个。对上树的那一块用树里的（图标地址是全的）。
+     */
+    fun resolveMyBoards(rows: List<Board>, groups: List<Group>): List<Board> {
+        val tree = groups.asSequence().flatMap { it.boards.asSequence() }
+        val out = LinkedHashMap<Long, Board>()
+        for (r in rows) {
+            val hit = tree.firstOrNull { (r.fid > 0 && it.fid == r.fid) || it.circleId == r.circleId }
+            val fid = hit?.fid ?: r.fid
+            if (fid <= 0) continue
+            if (hit != null) out.putIfAbsent(fid, hit) else out.putIfAbsent(fid, r.copy(fid = fid))
+        }
+        return out.values.toList()
+    }
+
+    /**
+     * 页首「我的板块」显示的板块。以接口的行（[resolveMyBoards]）为准；[rows] 是 null（没取到）或者空表时，
+     * 退到树里标着已加入的板块——否则页首写「还没有加入」，下面的行却标着「已加入」。都没有 = 空表。
+     */
+    fun stripBoards(rows: List<Board>?, groups: List<Group>): List<Board> {
+        val mine = rows?.let { resolveMyBoards(it, groups) }.orEmpty()
+        if (mine.isNotEmpty()) return mine
+        return groups.flatMap { it.boards }.filter { it.isJoined }
+    }
+
+    /** 已加入的板块编号：树里标了的，加上「我的板块」里对得上的 */
+    fun joinedFids(rows: List<Board>?, groups: List<Group>): Set<Long> {
+        val out = groups.flatMap { it.boards }.filter { it.isJoined }.map { it.fid }.toMutableSet()
+        out.addAll(resolveMyBoards(rows.orEmpty(), groups).map { it.fid })
+        return out
+    }
+
     /** 解析 userCircleList JSON → 我的板块列表（纯函数，JVM 可测） */
     fun parseMyCircles(json: String): List<Board> {
         return try {
@@ -116,12 +151,16 @@ object BoardRepository {
         return fresh.ifEmpty { treeCache?.first.orEmpty() }
     }
 
-    suspend fun fetchTree(): List<Group> = withContext(Dispatchers.IO) {
+    /**
+     * 取板块树。带 token（MAGAPPX UA 的第 8 段）时服务端按身份返回，板块上多一个 `isjoined`（2026-10-21 真实登录的采样里
+     * 是布尔值；游客的树里没有这个键）。[token] 为空 = 游客。
+     */
+    suspend fun fetchTree(token: String? = null): List<Group> = withContext(Dispatchers.IO) {
         try {
             val conn = URL(TREE_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 12000
             conn.readTimeout = 15000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
+            conn.setRequestProperty("User-Agent", ua(token))
             try {
                 parseTree(conn.inputStream.bufferedReader().readText())
             } finally {
@@ -132,26 +171,39 @@ object BoardRepository {
         }
     }
 
-    suspend fun fetchMyCircles(token: String? = null): List<Board> = withContext(Dispatchers.IO) {
+    /**
+     * 登录态的「我的板块」。返回 null = 没取到（断网、被拒、应答认不出）；空表 = 取到了、一个都没加入。
+     * 游客请求同一个地址回的是空表（2026-12-08 实测），所以这一组只给登录态看。
+     */
+    suspend fun fetchMyCircles(token: String? = null): List<Board>? = withContext(Dispatchers.IO) {
         try {
             val conn = URL(MY_CIRCLES_URL).openConnection() as HttpURLConnection
             conn.connectTimeout = 12000
             conn.readTimeout = 15000
-            // A1-7（AF29-09）：我的板块需账号身份——token 在场走 MAGAPPX UA（第 8 段），
-            // 游客保持普通 UA（服务端按身份返回；换号重取由调用方 LaunchedEffect(token) 承担）
-            conn.setRequestProperty(
-                "User-Agent",
-                if (!token.isNullOrBlank())
-                    "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
-                else "Mozilla/5.0 (Linux; Android 16; Pixel 8)",
-            )
+            conn.setRequestProperty("User-Agent", ua(token))
             try {
-                parseMyCircles(conn.inputStream.bufferedReader().readText())
+                parseMyCirclesResult(conn.inputStream.bufferedReader().readText())
             } finally {
                 conn.disconnect()
             }
         } catch (e: Exception) {
-            emptyList()
+            null
         }
     }
+
+    /** 应答 → 行；服务端明确回失败、或不是 JSON = null（没取到）。合法的空表还是空表 */
+    fun parseMyCirclesResult(json: String): List<Board>? {
+        val ok = try {
+            JSONObject(json).optBoolean("success", true)
+        } catch (e: Exception) {
+            return null
+        }
+        return if (ok) parseMyCircles(json) else null
+    }
+
+    /** 请求头里的 UA：带 token 时是 MAGAPPX 串（token 永远是第 8 段），服务端按它认身份 */
+    private fun ua(token: String?) =
+        if (!token.isNullOrBlank())
+            "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
+        else "Mozilla/5.0 (Linux; Android 16; Pixel 8)"
 }

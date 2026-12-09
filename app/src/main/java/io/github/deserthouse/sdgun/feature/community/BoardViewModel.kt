@@ -47,6 +47,14 @@ class BoardViewModel(
     var appendError by androidx.compose.runtime.mutableStateOf<String?>(null)
         private set
 
+    /**
+     * 首页被整个换掉的次数（初次取到、换排序、刷新成功、失败后重试成功）；追加下一页不算。
+     * 界面据此让停在最上面的列表从新的第一行看——不然原来那一行还停在顶上，排到它前面的新行被顶到屏幕上面
+     * （见 designsystem.NewFirstPageFromTop）。
+     */
+    var firstPageGen by androidx.compose.runtime.mutableStateOf(0)
+        private set
+
     /** A-22：取到过（或正在取）就不再重取——从帖子 / 作者页返回时原样接上 */
     private var started = false
     private var job: Job? = null
@@ -187,6 +195,7 @@ class BoardViewModel(
             else -> {
                 page = pr.page; totalPages = pr.totalPages
                 rows.clear(); rows.addAll(pr.rows)
+                firstPageGen++
                 UiState.Data(pr)
             }
         }

@@ -12,6 +12,14 @@
         /* 链接与强调色 */
         a { color: var(--sdg-primary) !important; }
         .blue, .xi2 { color: var(--sdg-primary) !important; }
+        /* 站方自己的色底链接是白字压在底色上的（红底按钮、附件下载、固定的资讯页签、侧栏与版头上的浮层标签、
+           QQ 登录、未登录提示里的「确定」）：全局链接色不覆盖它们，否则红底上成了蓝字。
+           名单取自站方两份样式表和每页内嵌的那一段样式里给链接白字的规则（2026-12-08 逐条核过）；
+           「取消」那颗是白底灰字，不在里面 */
+        .btn_exit a, .btn_exit a:hover, .landingPrompt a:not(.landing_off), .news_list_tab.news_tab_fixed li a,
+        a.byg_attach_name, .sidenav-brand .sidenav_c a, .forumdisplay_top_y a, .btn_qqlogin a, .btn_qqlogin a:hover {
+          color: #fff !important;
+        }
         /* 按钮：提交类（含 .pn 发帖/回复）主色实心胶囊；.bn 仅形状不着色（保留站方语义） */
         input[type=submit], button, .pn {
           border-radius: 999px !important;

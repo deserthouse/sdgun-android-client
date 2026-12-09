@@ -306,6 +306,20 @@ class PostContentTest {
     }
 
     @Test
+    fun `假服务模式可以让假传输失败（批 A2 ⑥ 的上机验证：回复面板里「上传失败」的提示在移掉任务后消失）`() = kotlinx.coroutines.runBlocking {
+        val real = io.github.deserthouse.sdgun.feature.thread.UploadTransport { _, _ ->
+            error("真实传输不该被构造，更不该被调用")
+        }
+        val failed = io.github.deserthouse.sdgun.feature.thread.uploadTransportFor(fakeMode = true, authed = true, fail = true) { real }
+            .upload(task(UploadKind.IMAGE, UploadState.WAITING)) {}
+        assertEquals("（合成）上传失败", (failed as io.github.deserthouse.sdgun.feature.thread.UploadOutcome.Fail).msg)
+        // 不说要失败，照旧成功
+        val ok = io.github.deserthouse.sdgun.feature.thread.uploadTransportFor(fakeMode = true, authed = true, fail = false) { real }
+            .upload(task(UploadKind.IMAGE, UploadState.WAITING)) {}
+        assertTrue(ok is io.github.deserthouse.sdgun.feature.thread.UploadOutcome.Ok)
+    }
+
+    @Test
     fun `登录=真实传输；游客=诚实不可用，真实传输根本不构造`() {
         val real = io.github.deserthouse.sdgun.feature.thread.UploadTransport { _, _ ->
             io.github.deserthouse.sdgun.feature.thread.UploadOutcome.Ok(aid = "a")

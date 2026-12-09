@@ -43,6 +43,18 @@
                 <data android:scheme="shuidan" />
             </intent-filter>
         </activity>
+
+        <!-- 批 A2 / A-14：图片查看器的「分享」。只对外开放缓存目录下的 shared/ 一个子目录（见 res/xml/file_paths.xml），
+             不导出、只按次授读；别的应用拿不到这个目录之外的任何文件 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

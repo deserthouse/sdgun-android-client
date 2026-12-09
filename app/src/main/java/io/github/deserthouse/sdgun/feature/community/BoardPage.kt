@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -84,18 +83,26 @@ fun BoardPage(
     onRetry: (() -> Unit)? = null,
     /** A-21：上一次追加失败的原因；有值时列表尾部出「重试」行，自动预取停住 */
     appendError: String? = null,
+    /** 首页被整个换掉的次数（BoardViewModel.firstPageGen）：停在最上面时，换了首页就从新的第一行看 */
+    firstPageGen: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     // 列表的滚动状态放在页面这一层：数据态 / 刷新态 / 旧数据态是三个分支，放在列表组件自己里面的话
     // 一换分支就丢，位置回到顶上
-    val listState = rememberLazyListState()
+    // 批 A2 收尾：状态跟排序 / 类型走——换排序是另一份列表，要从头看。不这样的话 Compose 的列表按「原来第一行的编号」
+    // 认位置：新顺序里排到它前面的行被顶到屏幕上面（只露出一条边），那一行不在新首页里时又按原下标打开（跳到中间）。
+    // 从帖子返回时排序没变，位置照旧由 rememberSaveable 恢复（A-22）
+    val listState = androidx.compose.runtime.saveable.rememberSaveable(
+        currentOrder, currentTypeId, saver = LazyListState.Saver,
+    ) { LazyListState() }
     // A-8（账本 AD09）：发帖按钮一直压在右下角那一行上（缩略图和大半行元数据），大字号下更明显。
     // 改成往下翻时收起、往回翻时回来（M3 对加长浮动按钮的做法）；列表底部的 120 dp 留白照旧，
     // 最后一行总能滚到按钮之外。A-22：收起状态随返回栈保存——列表位置保住了，按钮的状态也要对得上
     val fabGuard = remember { FabScrollGuard() }
-    var fabHidden by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // 收起状态也跟排序 / 类型走：换了排序列表回到最上面，按钮跟着回来
+    var fabHidden by androidx.compose.runtime.saveable.rememberSaveable(currentOrder, currentTypeId) { mutableStateOf(false) }
     // 只有真的在滚动时才更新收起状态。从帖子返回时守卫是新建的（它不知道之前收起了），列表位置一恢复就会
     // 读出来一次「没在滚动」的位置——拿它去写状态的话，保存下来的「已收起」会被冲掉，按钮重新出现（2026-12-04 实测）
     LaunchedEffect(listState) {
@@ -106,6 +113,8 @@ fun BoardPage(
             if (scrolling) fabHidden = fabGuard.hidden
         }
     }
+    // 刷新成功、重新进页面时首页整个换了：列表原来停在最上面就从新的第一行看
+    io.github.deserthouse.sdgun.core.designsystem.NewFirstPageFromTop(listState, firstPageGen)
     // 发帖按钮只在列表有内容（或确实没有帖子）的几种状态下显示：加载中、取失败、需要登录的页面上留着它没有意义
     // （断网冷进板块时失败页上一直有一个「发帖」——读失败态的截图时看到的）
     val listHasContent = state is UiState.Data<*> || state is UiState.Empty ||
@@ -204,9 +213,14 @@ fun BoardPage(
                     // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一行）；横幅带「重试」
                     val staleMessage = (state as? UiState.Stale<*>)?.error
                     Column(Modifier.fillMaxSize()) {
-                        io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
-                            staleMessage, onRetry = { onRefresh?.invoke() },
-                        )
+                        // 刷新失败后的「重试」和下拉刷新一样：也把空着的图（封面、头像）重新取
+                    io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
+                        staleMessage,
+                        onRetry = {
+                            io.github.deserthouse.sdgun.core.image.SdImages.resetFailures()
+                            onRefresh?.invoke()
+                        },
+                    )
                         io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },

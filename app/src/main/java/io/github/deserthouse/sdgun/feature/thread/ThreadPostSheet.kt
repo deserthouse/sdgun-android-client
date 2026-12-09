@@ -159,13 +159,16 @@ class FakeUploadTransport(private val ok: Boolean = true, private val url: Strin
  * 用哪个传输（纯函数，JVM 可测）。调试包的假服务模式优先于登录态：合成会话的令牌不能拿去打真实的上传链——
  * 发帖走假网关而上传走真七牛的话，文件会真的传上去，帖子却是假的（2026-12-05 上机前审路由接线时发现：
  * [FakeUploadTransport] 定义了却没接进任何路由）。其次登录=真实上传；游客=诚实不可用。
+ * [fail] 只在假服务模式下有意义：让假传输失败——批 A2 ⑥ 的上机验证用它走一遍「上传失败 → 移掉任务 → 提示消失」
+ * （假服务模式 = uploadfail 时由路由传入）。
  */
 fun uploadTransportFor(
     fakeMode: Boolean,
     authed: Boolean,
+    fail: Boolean = false,
     real: () -> UploadTransport,
 ): UploadTransport = when {
-    fakeMode -> FakeUploadTransport()
+    fakeMode -> FakeUploadTransport(ok = !fail)
     authed -> real()
     else -> HonestUnavailableUpload
 }
@@ -881,24 +884,40 @@ private fun PostPreview(title: String, typeName: String?, text: String, tasks: L
             )
             typeName?.let { Text("分类：$it", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (text.isBlank() && tasks.none { it.usable }) {
-                Text("（无正文）", style = MaterialTheme.typography.bodyMedium)
+            ContentPreview(text = text, tasks = tasks, keyPrefix = "pv", imageLabel = "帖子图片", videoLabel = "帖子视频")
+        }
+    }
+}
+
+/**
+ * 正文与附件按发出去的样子（发帖预览与回复预览共用，批 A2 ①）：正文按行拆开，每行里的表情代码显示成小图，空行留白；
+ * 已上传的图片、视频显示本机缩略图。[keyPrefix] 是行内图节目的键前缀，同一个父布局里两份预览不能重。
+ */
+@Composable
+internal fun ContentPreview(
+    text: String,
+    tasks: List<UploadTaskItem>,
+    keyPrefix: String,
+    imageLabel: String,
+    videoLabel: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (text.isBlank() && tasks.none { it.usable }) {
+            Text("（无正文）", style = MaterialTheme.typography.bodyMedium)
+        }
+        val lines = remember(text) { text.split("\n") }
+        lines.forEachIndexed { i, line ->
+            if (line.isBlank()) {
+                if (i != 0 && i != lines.lastIndex) Spacer(Modifier.height(8.dp))
+            } else {
+                RichText(Smilies.previewBlocks(line, "${keyPrefix}${i}_"))
             }
-            // 正文：按行拆开，每行里的表情代码显示成小图
-            val lines = remember(text) { text.split("\n") }
-            lines.forEachIndexed { i, line ->
-                if (line.isBlank()) {
-                    if (i != 0 && i != lines.lastIndex) Spacer(Modifier.height(8.dp))
-                } else {
-                    RichText(Smilies.previewBlocks(line, "pv${i}_"))
-                }
-            }
-            tasks.filter { it.usable && it.kind == UploadKind.IMAGE }.forEach { t ->
-                LocalThumb(uri = t.uri, size = 160.dp, label = "帖子图片")
-            }
-            tasks.filter { it.usable && it.kind == UploadKind.VIDEO }.forEach { t ->
-                LocalThumb(uri = t.uri, video = true, size = 160.dp, label = "帖子视频")
-            }
+        }
+        tasks.filter { it.usable && it.kind == UploadKind.IMAGE }.forEach { t ->
+            LocalThumb(uri = t.uri, size = 160.dp, label = imageLabel)
+        }
+        tasks.filter { it.usable && it.kind == UploadKind.VIDEO }.forEach { t ->
+            LocalThumb(uri = t.uri, video = true, size = 160.dp, label = videoLabel)
         }
     }
 }

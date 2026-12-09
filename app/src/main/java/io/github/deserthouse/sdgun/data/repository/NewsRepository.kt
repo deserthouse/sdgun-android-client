@@ -31,6 +31,10 @@ data class NewsItem(
     val authorId: Long? = null,
     val authorName: String? = null,
     val authorAvatar: String? = null,
+    /** 批 A2 / A-15：卡片上的图，最多 3 张（地址规范化过，不能用的丢掉）。决定卡片用哪种版式 */
+    val pics: List<String> = emptyList(),
+    /** 能用的图片地址一共几个（多于 3 个时卡片在第 3 张上标「+N」） */
+    val picCount: Int = 0,
 )
 
 /**
@@ -265,6 +269,7 @@ object NewsRepository {
             .firstOrNull { it.isNotBlank() && it != "null" }?.trim()
         val uid = (user?.optLong("id") ?: 0L).takeIf { it > 0 }
             ?: o.optLong("user_id", 0L).takeIf { it > 0 }
+        val pics = cardPics(o)
         return NewsItem(
             id = id,
             title = o.optString("title").trim(),
@@ -280,7 +285,26 @@ object NewsRepository {
             authorName = name,
             authorAvatar = listOfNotNull(user?.optString("head"), o.optString("user_head"))
                 .firstOrNull { it.isNotBlank() && it != "null" },
+            pics = pics.take(3),
+            picCount = pics.size,
         )
+    }
+
+    /**
+     * 批 A2 / A-15：卡片能用的图片地址，按接口里的顺序，重复的只留第一个。
+     * 每张优先取缩略图地址（tburl），没有再取 url（2026-12-08 实测：接口的 tburl 与 url 是同一个地址，没有单独的小图）；
+     * 空的、不是 http(s) 的、条目不是对象的都丢掉。
+     */
+    internal fun cardPics(o: JSONObject): List<String> {
+        val arr = o.optJSONArray("pics_arr") ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val p = arr.optJSONObject(i) ?: continue
+            val u = p.optString("tburl").ifBlank { p.optString("url") }
+            val n = io.github.deserthouse.sdgun.core.image.normalizeImageUrl(u) ?: continue
+            if (n !in out) out.add(n)
+        }
+        return out
     }
 
     /** 相对路径的 link 按接口所在主机补全（infoListByCatId 在 mag1） */

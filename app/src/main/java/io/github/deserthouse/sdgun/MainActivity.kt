@@ -190,12 +190,14 @@ class MainActivity : ComponentActivity() {
                     }
                     val kind = i.getStringExtra("kind")
                     val count = i.getIntExtra("count", 1)
-                    if (i.getStringExtra("target") == "image") {
-                        io.github.deserthouse.sdgun.core.image.SdImages.setDebugFault(
-                            if (kind == null || kind == "off") 0 else count,
-                        )
-                    } else {
-                        io.github.deserthouse.sdgun.data.repository.NewsRepository.setFault(kind, count)
+                    val left = if (kind == null || kind == "off") 0 else count
+                    when (i.getStringExtra("target")) {
+                        "image" -> io.github.deserthouse.sdgun.core.image.SdImages.setDebugFault(left)
+                        // 批 A2 ⑪：接下来 count 次列表增强取数直接当失败
+                        "enrich" -> io.github.deserthouse.sdgun.web.EnrichBridge.setDebugFault(left)
+                        // 批 A2 A-13：「检查更新」的假应答。kind: available（有新版本）/ fail（连不上）/ off
+                        "update" -> io.github.deserthouse.sdgun.feature.settings.UpdateCheck.setDebugFixture(kind)
+                        else -> io.github.deserthouse.sdgun.data.repository.NewsRepository.setFault(kind, count)
                     }
                 }
             }
@@ -210,6 +212,8 @@ class MainActivity : ComponentActivity() {
             // 上机脚本先注入、再冷启：把上一次进程落盘的故障装回来
             io.github.deserthouse.sdgun.data.repository.NewsRepository.restoreFault()
             io.github.deserthouse.sdgun.core.image.SdImages.restoreDebugFault()
+            io.github.deserthouse.sdgun.web.EnrichBridge.restoreDebugFault()
+            io.github.deserthouse.sdgun.feature.settings.UpdateCheck.restoreDebugFixture()
         }
 
         setContent {
@@ -378,7 +382,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     LaunchedEffect(colorScheme, webTheme) {
         state.webThemeEnabled = webTheme
         webView.setBackgroundColor(colorScheme.background.toArgb())
-        state.pageThemeJs = ThemeInjector.applyScript(appContext) + "\n" + ThemeInjector.applyCall(colorScheme)
+        // 主题开关关着时页面里也要有脚本的定义：相册点击、裂图处理不随开关停用（批 A2 ⑨）
+        state.pageBaseJs = ThemeInjector.applyScript(appContext)
+        state.pageThemeJs = state.pageBaseJs + "\n" + ThemeInjector.applyCall(colorScheme)
         // AR-05：earlyBg 受开关门控——关闭后 onPageStarted 不再注入底色
         state.earlyBgJs = if (webTheme) ThemeInjector.earlyBgJs(colorScheme) else ""
         state.earlyApplyJs = if (webTheme) ThemeInjector.earlyApplyScript(appContext, colorScheme) else ""
@@ -556,6 +562,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     // A-18 / A-19：下拉指示器、追加失败的原因
                     refreshing = focusStatus.refreshing,
                     appendError = focusStatus.appendError,
+                    firstPageGen = focusStatus.firstPageGen,
                     modifier = Modifier.fillMaxSize(),
                 )
                 }
@@ -567,18 +574,29 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             var treeState by remember {
                 mutableStateOf<UiState<List<BoardRepository.Group>>>(UiState.InitialLoading)
             }
-            var myBoards by remember { mutableStateOf<List<BoardRepository.Board>>(emptyList()) }
+            // 批 A2 / A-16：null = 游客（页首不显示「我的板块」）；空表 = 登录了但一个都没加入；
+            // 取不到也是 null（页面退到树里标着已加入的板块，见 BoardRepository.stripBoards）
+            var myBoards by remember { mutableStateOf<List<BoardRepository.Board>?>(null) }
             val myToken by prefs.apiToken.collectAsState()
-            LaunchedEffect(myToken) {
+            val profileFake by prefs.profileFake.collectAsState()
+            LaunchedEffect(myToken, profileFake) {
                 // A1-7：token 进 key——换号/登出重取我的板块（归属随会话变）
-                // 实测游客 circleTree 返回完整 5 组树：空返回不可能是成功态，按失败呈现
-                val tree = BoardRepository.fetchTree()
+                val token = myToken.ifBlank { null }
+                // 调试包的假服务模式（合成会话）：令牌是假的，不打带身份的真实接口——树按游客取，「我的板块」用夹具
+                val real = token != null && profileFake != "data"
+                // 实测游客 circleTree 返回完整 5 组树：空返回不可能是成功态，按失败呈现。
+                // 登录态带着 token 取：板块上才有「已加入」标记（isjoined）
+                val tree = BoardRepository.fetchTree(if (real) token else null)
                 treeState = if (tree.isEmpty()) {
                     UiState.RetryableError("板块树拉取失败，请检查网络后重进本页")
                 } else {
                     UiState.Data(tree)
                 }
-                myBoards = BoardRepository.fetchMyCircles(myToken.ifBlank { null })
+                myBoards = when {
+                    token == null -> null
+                    profileFake == "data" -> io.github.deserthouse.sdgun.feature.community.syntheticMyBoards()
+                    else -> BoardRepository.fetchMyCircles(token)
+                }
             }
             TabShell(activeIdx = 1, onTab = { navigateTab(it) }, onSearch = { openSearch() },
                 unreadCount = unreadCount, unreadDot = unreadDot, title = "社区") {
@@ -672,12 +690,14 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         } else UiState.Data(info)
                     }
                 }
-                // 传输：调试包假服务模式=假传输（合成会话零触网）；登录=真实七牛三步（带上站方的视频限制）；游客=诚实不可用
+                // 传输：调试包假服务模式=假传输（合成会话零触网；uploadfail = 让它失败，上机验证用）；登录=真实七牛三步
+                // （带上站方的视频限制）；游客=诚实不可用
                 val boardVideo = ((colInfoState as? UiState.Data<*>)?.value
                     as? ThreadRepository.PostColumnInfo)?.video
                 val uploadTransport: UploadTransport = uploadTransportFor(
                     fakeMode = BuildConfig.DEBUG && postFake != "off",
                     authed = postToken.isNotBlank(),
+                    fail = postFake == "uploadfail",
                 ) { HttpUploadTransport(mutContext, postToken, videoRule = boardVideo) }
                 // 队列所有者（选完即上传；transport 随登录态 / 假服务开关 / 视频规则重建）
                 val uploadOwner = remember(fid, postToken, postFake, boardVideo) {
@@ -738,6 +758,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     // A-21：首屏没取到时的「重试」、追加失败的原因
                     onRetry = { bvm.refresh(fid) },
                     appendError = bvm.appendError,
+                    firstPageGen = bvm.firstPageGen,
                     onPostThread = {
                         postState = MutationState.Draft
                         postOpen = true
@@ -1121,6 +1142,9 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onLocateQuote = { pid -> tvm.jumpTo(tid, targetPid = pid) },
                 jumpState = tvm.jumpState,
                 onJumpToFloor = { n -> tvm.jumpTo(tid, targetFloor = n) },
+                // A-17：底部页码「n/N」；点一下翻到第 n 页（按当前的排序 / 只看楼主加载到那一页并定位）
+                totalPages = tvm.floorTotal,
+                onJumpToPage = { n -> tvm.jumpToPage(tid, n) },
                 locateRequest = tvm.pendingLocate,
                 onLocateHandled = { tvm.clearLocate() },
                 // A-2（AD02）：点楼主 / 楼层作者进资料页（Android 的资料页不用返回密文昵称的那个接口）
@@ -1202,10 +1226,12 @@ onReplyToQuote = { pid -> openReply(pid) },
                         replyVideoRule = ThreadRepository.fetchPostColumnInfo(mutToken, replyFidNow)?.video
                     }
                 }
-                // 传输与发帖同一口径：调试包假服务模式=假传输（合成会话零触网）；登录=真实七牛三步；游客=诚实不可用
+                // 传输与发帖同一口径：调试包假服务模式=假传输（合成会话零触网；uploadfail = 让它失败，上机验证用）；
+                // 登录=真实七牛三步；游客=诚实不可用
                 val replyTransport: UploadTransport = uploadTransportFor(
                     fakeMode = BuildConfig.DEBUG && mutFakeMode != "off",
                     authed = mutToken.isNotBlank(),
+                    fail = mutFakeMode == "uploadfail",
                 ) { HttpUploadTransport(mutContext, mutToken, videoRule = replyVideoRule) }
                 val replyUploadOwner = remember(tid, target, mutToken, mutFakeMode, replyVideoRule) {
                     UploadQueueOwner(scope, replyUploads, replyTransport)
@@ -2356,6 +2382,8 @@ onReplyToQuote = { pid -> openReply(pid) },
                     navController.popBackStack()
                     navigateTab(i)
                 },
+                // 批 A2 / A-13：清缓存的第一步在主线程让网页组件自己清 HTTP 缓存；其余步骤设置页自己做
+                onClearWebViewCache = { webView.clearCache(true) },
                 onOpenSecurity = { navController.navigate("security") },
                 onOpenAbout = { navController.navigate("about") },
             )

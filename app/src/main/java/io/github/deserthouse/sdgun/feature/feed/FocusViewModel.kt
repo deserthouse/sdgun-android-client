@@ -32,6 +32,11 @@ class FocusViewModel(
         /** 上一次追加失败的原因；null=没有失败的追加。追加失败不改变 [state]，列表和位置都不动 */
         val appendError: String? = null,
         val hasMore: Boolean = true,
+        /**
+         * 首页被整个换掉的次数（初次取到、刷新成功）；追加下一页不算。界面据此让停在最上面的列表从新的第一张卡看——
+         * 不然原来那张卡还停在顶上，排到它前面的新卡被顶到屏幕上面（见 designsystem.NewFirstPageFromTop）
+         */
+        val firstPageGen: Int = 0,
     )
 
     /** 每频道独立状态（频道数量固定 5，Map 开销可忽略） */
@@ -110,7 +115,9 @@ class FocusViewModel(
                         channelStates.getValue(channel).value = UiState.Empty("该频道暂无内容")
                     } else {
                         nextPage.getValue(channel)!!.set(2)
-                        setStatus(channel) { copy(appendError = null, hasMore = 2 <= MAX_PAGES) }
+                        setStatus(channel) {
+                            copy(appendError = null, hasMore = 2 <= MAX_PAGES, firstPageGen = firstPageGen + 1)
+                        }
                         channelStates.getValue(channel).value = UiState.Data(result.items)
                     }
                 }

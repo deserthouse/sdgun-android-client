@@ -22,7 +22,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
@@ -30,11 +32,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.BuildConfig
 import io.github.deserthouse.sdgun.data.repository.AppPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,6 +49,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onClearLoginState: (onDone: () -> Unit) -> Unit,
     onTab: (Int) -> Unit,
+    /** 批 A2 / A-13：「清除缓存」的第一步——让网页组件自己清 HTTP 缓存（主线程调）。内存里的图片和缓存目录由本页自己清 */
+    onClearWebViewCache: () -> Unit = {},
     /** X1-3/A1104-F28：安全与隐私页入口（仅登录态可达） */
     onOpenSecurity: (() -> Unit)? = null,
     /** A3-5：关于页入口 */
@@ -255,7 +263,75 @@ fun SettingsScreen(
                 }
             }
 
+            // 批 A2 / A-13 ①：缓存大小 = 缓存目录下的全部文件（网页组件的 HTTP 缓存、分享图片时放的那一份）。
+            // 清除分三步：网页组件自己清 HTTP 缓存（主线程）→ 后台删缓存目录里的内容 → 丢掉内存里的图片。
+            // 不动登录态、设置、草稿、阅读记录——它们在偏好文件里，不在缓存目录。
+            // 还在被写的文件删不掉就如实留着，大小按删剩下的报
+            SettingsCard(title = "存储") {
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                var cacheBytes by remember { mutableStateOf<Long?>(null) }
+                var clearing by remember { mutableStateOf(false) }
+                var freed by remember { mutableStateOf<Long?>(null) }
+                LaunchedEffect(Unit) {
+                    cacheBytes = withContext(Dispatchers.IO) { AppCache.measure(context.cacheDir).bytes }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("缓存", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            when {
+                                clearing -> "清除中…"
+                                freed != null -> "已释放 ${AppCache.formatSize(freed!!)}" +
+                                    (if ((cacheBytes ?: 0) > 0) "，还有 ${AppCache.formatSize(cacheBytes!!)} 正在使用、删不掉" else "")
+                                cacheBytes == null -> "正在计算大小…"
+                                else -> "现在占 ${AppCache.formatSize(cacheBytes!!)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "网页和图片的缓存。不清登录态、设置、草稿和阅读记录",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        enabled = !clearing && cacheBytes != null,
+                        onClick = {
+                            clearing = true
+                            freed = null
+                            onClearWebViewCache()
+                            scope.launch(Dispatchers.IO) {
+                                val before = AppCache.measure(context.cacheDir).bytes
+                                AppCache.clear(context.cacheDir)
+                                clearImageCaches()
+                                val after = AppCache.measure(context.cacheDir).bytes
+                                withContext(Dispatchers.Main) {
+                                    cacheBytes = after
+                                    freed = before - after
+                                    clearing = false
+                                }
+                            }
+                        },
+                    ) { Text(if (clearing) "清除中" else "清除") }
+                }
+            }
+
             SettingsCard(title = "账户") {
+                // 批 A2 / A-13 ③：应用没有推送通道，不做开关（开关只会是摆设），如实说明
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Text("消息提醒", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "应用没有推送通道，收不到离线通知；未读数在应用打开时更新。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 // A-04：清除中禁重复点击；完成回调（Cookie 实际删完）才显示成功
                 var clearing by remember { mutableStateOf(false) }
                 var done by remember { mutableStateOf(false) }
@@ -285,15 +361,65 @@ fun SettingsScreen(
 
             SettingsCard(title = "关于") {
                 AboutRow("版本", BuildConfig.VERSION_NAME + "（第三方客户端）")
-                AboutRow("数据来源", "bbs.sdgun.com.cn 触屏版")
-                AboutRow("说明",
-                    "本应用是论坛网页的客户端外壳：阅读与互动均在官方页面完成，" +
-                            "等同于在浏览器中直接访问。非官方，与 SDGun 及其运营方无关联；" +
-                            "按现状提供（AS IS），开发者不承担任何责任。代码由 AI 辅助编写，经人类审阅与验收。" +
-                            "数据说明：不收集、不上传任何用户数据；浏览论坛时仅向 bbs.sdgun.com.cn 发起只读请求；" +
-                            "资讯页会向 mag1.sdgun.net 发起无凭据的只读请求；" +
-                            "最近访问的板块名仅保存在本机（清除应用数据即可移除）；" +
-                            "页面内容仅存于内存，退出即释放。")
+                AboutRow("数据来源", "SDGun 论坛的官方接口与网页版")
+
+                // 批 A2 / A-13 ②：只在你点「检查」时才向 GitHub 发一次不带任何信息的请求，不自动检查
+                val context = LocalContext.current
+                val scope = rememberCoroutineScope()
+                var update by remember { mutableStateOf<UpdateCheck.State>(UpdateCheck.State.Idle) }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("检查更新", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            updateSummary(update),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (update is UpdateCheck.State.Failed) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val current = update
+                    if (current is UpdateCheck.State.Available) {
+                        TextButton(onClick = {
+                            val url = UpdateCheck.downloadUrl(current.release)
+                            val ok = runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }.isSuccess
+                            if (!ok) update = UpdateCheck.State.Failed(UpdateCheck.FailReason.NO_BROWSER)
+                        }) { Text("去下载") }
+                    } else {
+                        TextButton(
+                            enabled = current !is UpdateCheck.State.Checking,
+                            onClick = {
+                                update = UpdateCheck.State.Checking
+                                scope.launch { update = UpdateCheck.check(BuildConfig.VERSION_NAME ?: "") }
+                            },
+                        ) { Text(if (current is UpdateCheck.State.Failed) "重试" else "检查") }
+                    }
+                }
+
+                // 批 A2 / A-13 ④：说明按现状重写。主机清单对着源码逐个核过（2026-12-08）；以后接入新的主机，这里同步写
+                AboutRow("关于本应用",
+                    "SDGun 论坛的第三方客户端，不是官方应用，与 SDGun 及其运营方没有关联。" +
+                        "列表、帖子、消息等页面由应用自己绘制，通过论坛的官方接口读取和提交数据；" +
+                        "论坛的其它网页（个人空间、搜索等）和站内 H5 页面直接显示论坛网页。" +
+                        "按现状提供（AS IS），开发者不承担任何责任。代码由 AI 辅助编写，经人类审阅与验收。")
+                AboutRow("数据说明",
+                    "本应用没有自己的服务器，不收集、不上传任何数据；登录凭据只保存在本机。" +
+                        "应用会连接的主机：\n" +
+                        "· app.sdgun.com.cn、mag1.sdgun.net：论坛接口（列表、帖子、发帖与回复、用户、消息、资讯）\n" +
+                        "· bbs.sdgun.com.cn：论坛网页与帖子里的附件\n" +
+                        "· picapp.sdgun.net、sdgun.ymgames.com.cn：图片（图片地址由接口给出，也可能来自别的图床）\n" +
+                        "· uc.qbox.me、upload.qiniup.com：发帖、回复时上传图片和视频要经过七牛云\n" +
+                        "· api.github.com：只在你点「检查更新」时发一次不带任何信息的请求\n" +
+                        "「商城」（vmall.hhg365.cn）是官方的外链，交给系统浏览器打开，应用自己不连接它。" +
+                        "最近访问的板块、阅读记录、草稿只保存在本机，「清除缓存」不动它们。")
             }
         }
     }
