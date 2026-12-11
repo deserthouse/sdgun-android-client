@@ -38,17 +38,68 @@ object DraftStore {
         sp(context).edit().remove(key(owner, tid, replyPid)).apply()
     }
 
+    /**
+     * 投稿草稿里标题和正文之间的分隔符（U+0001，输入框里打不出来）。源码里写成转义：原来存的是一个原始控制字符，
+     * 读工具显示不出来，独立复审（2026-12-10，R2-01）把它读成了空串。值没有变，旧草稿照常读得回。
+     */
+    private const val POST_SEP = "\u0001"
+
+    /** 投稿草稿 → 存下来的那一串（纯函数，JVM 可测） */
+    fun encodePost(title: String, content: String): String = title + POST_SEP + content
+
+    /** [encodePost] 的反向：没有分隔符 = 没有草稿，回 ("", "") */
+    fun decodePost(raw: String): Pair<String, String> {
+        val i = raw.indexOf(POST_SEP)
+        return if (i < 0) "" to "" else raw.take(i) to raw.substring(i + 1)
+    }
+
+    private const val GUEST_PREFIX = "draft_guest_"
+
+    /**
+     * 游客写的草稿转给刚登录的账号（2026-12-10，独立复审 R7-05）。草稿按所有者存：登录前是 guest，登录后是这个账号——
+     * 游客时写的内容原来登完就读不回，发帖面板上却写着「当前输入已自动保存」。
+     * 规则在 [adoptGuestDraftsPlan]（纯函数），这里把它落到文件上；[userId] 不大于 0（没有账号）什么都不做。
+     */
+    fun adoptGuestDrafts(context: Context, userId: Long) {
+        val p = sp(context)
+        val plan = adoptGuestDraftsPlan(p.all.mapValues { it.value as? String }, userId)
+        if (plan.isEmpty()) return
+        val editor = p.edit()
+        for ((k, v) in plan) {
+            if (v == null) editor.remove(k) else editor.putString(k, v)
+        }
+        editor.apply()
+    }
+
+    /**
+     * [all] = 草稿文件里的全部键值。返回要做的改动：键 → 新值（null = 删掉这一条）。
+     * 只动「draft_guest_」开头的键，并且只在目标键（draft_u<userId>_…）还没有的时候搬：账号自己写过的草稿不被游客的盖掉，
+     * 这时游客那份原样留着。空的草稿不搬。
+     */
+    fun adoptGuestDraftsPlan(all: Map<String, String?>, userId: Long): Map<String, String?> {
+        if (userId <= 0L) return emptyMap()
+        val targetPrefix = "draft_u${userId}_"
+        val out = LinkedHashMap<String, String?>()
+        for ((k, v) in all) {
+            if (!k.startsWith(GUEST_PREFIX) || v.isNullOrEmpty()) continue
+            val target = targetPrefix + k.removePrefix(GUEST_PREFIX)
+            if (all.containsKey(target)) continue
+            out[target] = v
+            out[k] = null
+        }
+        return out
+    }
+
     /** R2/A3-4：投稿草稿读/写/清（键=postKey(owner, fid)） */
     fun loadPost(context: Context, owner: String, fid: Long): Pair<String, String> {
         val sp = sp(context)
         val raw = sp.getString(postKey(owner, fid), "") ?: ""
-        val i = raw.indexOf("")
-        return if (i < 0) "" to "" else raw.take(i) to raw.substring(i + 1)
+        return decodePost(raw)
     }
 
     fun savePost(context: Context, owner: String, fid: Long, title: String, content: String) {
         sp(context).edit()
-            .putString(postKey(owner, fid), title + "" + content).apply()
+            .putString(postKey(owner, fid), encodePost(title, content)).apply()
     }
 
     fun clearPost(context: Context, owner: String, fid: Long) {

@@ -274,7 +274,11 @@ internal fun feedCardLayout(picCount: Int): FeedCardLayout = when {
     else -> FeedCardLayout.TEXT
 }
 
-/** 三图卡第 3 张上的「+N」：还有几张没显示。没有多出来的返回空串 */
+/**
+ * 三图卡第 3 张上的「+N」：从罩着的这一格起还有几张（含这一格底下压着的那张）。这一格是半透明的，底下的图照画，
+ * 看得出它也是其中一张，所以算在「还有」里：7 张的卡片第 3 格写「+5」。没有多出来的返回空串。
+ * 2026-12-10（独立复审 R5a-02）：注释原来写「还有几张没显示」，和算式 −2 对不上；按这里的口径统一，实现不变。
+ */
 internal fun moreLabel(picCount: Int): String = if (picCount > 3) "+${picCount - 2}" else ""
 
 /**

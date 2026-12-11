@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -76,17 +77,22 @@ object BoardListRepository {
         val emptyHint: String? = null,
     )
 
-    /** 解析 forumView JSON → 行列表（纯函数，JVM 可测） */
+    /**
+     * 解析 forumView JSON → 行列表（纯函数，JVM 可测）。
+     * 形态不对（不是 JSON、没有 list 数组）也回空列表——一页是不是「真的空」要用 [parsePage] 判断。
+     */
     fun parseRows(json: String): List<ThreadRow> {
-        return try {
-            val obj = JSONObject(json)
-            val arr = obj.optJSONArray("list") ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i ->
+        val arr = runCatching { JSONObject(json).optJSONArray("list") }.getOrNull() ?: return emptyList()
+        return runCatching { rowsOf(arr) }.getOrDefault(emptyList())
+    }
+
+    private fun rowsOf(arr: JSONArray): List<ThreadRow> =
+        (0 until arr.length()).mapNotNull { i ->
                 val r = arr.optJSONObject(i) ?: return@mapNotNull null
                 val tid = r.optLong("tid", 0L)
-                // 标题含裸 HTML（实测 <img src=…> 直出上屏）——剥标签只留文本
-                val title = r.optString("title")
-                    .replace(Regex("<[^>]*>"), "").trim()
+                // 标题含裸 HTML（实测 <img src=…> 直出上屏）——剥标签只留文本，实体还原
+                // （2026-12-10，独立复审 R1-07：标题里的 &quot; &amp; 原来照原样上屏）
+                val title = HtmlText.plain(r.optString("title")).trim()
                 if (tid <= 0 || title.isBlank()) return@mapNotNull null
                 ThreadRow(
                     tid = tid,
@@ -110,9 +116,32 @@ object BoardListRepository {
                     typeId = r.optString("typeid").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
-        } catch (e: Exception) {
-            emptyList()
+
+    /**
+     * 一页原始列表的 JSON → 结果（纯函数，JVM 可测）。
+     *
+     * null = 形态不对：不是 JSON 对象、成功却没有 list 数组、或者 list 里有东西却一行都认不出来（字段改名）。
+     * 这几种按「没取到」报（第一页出失败和重试，后面某一页出失败行），不冒充空页——此前解析失败一律回空列表，
+     * 网关页 / 拦截页到了界面上就是「该板块暂无帖子」或者列表无声到头（2026-12-10，独立复审 R1-01）。
+     *
+     * 什么算合法（2026-12-10 实测 forumView）：正常页和翻过头的页都是 success=true + list 数组（到头之后 list 是空的）；
+     * 板块不存在是 success=false + msg，没有 list。success=false 按消息分型（登录限定板块 → [PageResult.authRequired]）。
+     */
+    fun parsePage(json: String, page: Int): PageResult? {
+        val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        if (!obj.optBoolean("success", true)) {
+            val msg = obj.optString("msg").takeIf { it.isNotBlank() } ?: "服务端拒绝访问"
+            return PageResult(
+                rows = emptyList(), page = page, totalPages = page,
+                authRequired = msg.contains("登录"), errorMsg = msg,
+            )
         }
+        val arr = obj.optJSONArray("list") ?: return null
+        val rows = rowsOf(arr)
+        if (rows.isEmpty() && arr.length() > 0) return null
+        // forumView 信封无 total_page 字段（2026-10-22 实测 fid=198 翻到 p=49 空页）：
+        // 末页以空 list 标记，翻页依据=本页有行则可尝试下一页
+        return PageResult(rows, page, if (rows.isEmpty()) page else page + 1)
     }
 
     /** unix 秒 → "yyyy-M-d HH:mm"；非纯数字（已是格式化文本）原样保留（JVM 可测） */
@@ -296,31 +325,79 @@ object BoardListRepository {
         return filterTyped(typeId, page, raw)
     }
 
+    // ── debug 构建的故障注入（广播接收器只在 debug 构建注册，见 MainActivity；这段逻辑本身 JVM 可测）。
+    // 上机验证「形态不对按失败呈现」（R1-01）和「后面某一页被拒绝时出失败行」用，和 NewsRepository 的那套同构 ──
+
+    /** 接下来 [count] 次请求回成什么：transport（没回应）/ rejected（success:false，msg=尚未登录）/ malformed（HTML 错误页） */
+    class Fault(val kind: String, var count: Int)
+
+    @Volatile
+    internal var fault: Fault? = null
+
+    /** 上机脚本：`am broadcast -a io.github.deserthouse.sdgun.FAULT --es target board --es kind malformed --ei count 1` */
+    fun setFault(kind: String?, count: Int) {
+        fault = if (kind == null || kind == "off" || count <= 0) null else Fault(kind, count)
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.BOARD,
+            fault?.let { "${it.kind} ${it.count}" },
+        )
+    }
+
+    /** 进程起来时取回落盘的故障（只在 debug 构建调用，见 MainActivity） */
+    fun restoreFault() {
+        if (fault != null) return
+        val parts = io.github.deserthouse.sdgun.core.model.DebugFaultStore.take(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.BOARD,
+        )?.split(' ') ?: return
+        val count = parts.getOrNull(1)?.toIntOrNull() ?: return
+        fault = Fault(parts[0], count)
+    }
+
+    private sealed interface FaultOutcome {
+        /** 没有故障，或者已经用完 */
+        data object Miss : FaultOutcome
+
+        /** 命中：这次请求回成 [body]；null = 当成没回应 */
+        data class Hit(val body: String?) : FaultOutcome
+    }
+
+    private fun takeFault(): FaultOutcome {
+        val f = fault ?: return FaultOutcome.Miss
+        if (f.count <= 0) {
+            fault = null
+            return FaultOutcome.Miss
+        }
+        f.count--
+        // 最后一次用掉就清：之后全是真请求（不留一个计数为 0 的故障挂在内存里）
+        if (f.count <= 0) fault = null
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.BOARD, null,
+        )
+        // JVM 单测里 android.util.Log 不可用，包一层
+        runCatching { android.util.Log.d("SdBoardList", "fault ${f.kind}, ${f.count} more") }
+        return FaultOutcome.Hit(
+            when (f.kind) {
+                "transport" -> null
+                "malformed" -> "<html>upstream error</html>"
+                else -> """{"success":false,"code":502,"msg":"尚未登录"}"""
+            },
+        )
+    }
+
     /** 原始的一页（不带分类） */
     private suspend fun fetchRawPage(fid: Long, page: Int, order: String): PageResult? = withContext(Dispatchers.IO) {
+        val hit = takeFault()
+        if (hit is FaultOutcome.Hit) return@withContext hit.body?.let { parsePage(it, page) }
         try {
             val conn = URL(listUrl(fid, page, order)).openConnection() as HttpURLConnection
             conn.connectTimeout = 12000
             conn.readTimeout = 15000
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
             try {
-                val body = conn.inputStream.bufferedReader().readText()
-                val obj = runCatching { JSONObject(body) }.getOrNull()
-                // 信封先行：success=false 是服务端明确拒绝（登录限定板块/权限不足），
-                // 不得吞成"空板块"——按消息分型（A70-05 失败分型）
-                if (obj?.optBoolean("success", true) == false) {
-                    val msg = obj.optString("msg").takeIf { it.isNotBlank() } ?: "服务端拒绝访问"
-                    return@withContext PageResult(
-                        rows = emptyList(), page = page, totalPages = page,
-                        authRequired = msg.contains("登录"), errorMsg = msg,
-                    )
-                }
-                val rows = parseRows(body)
-                // forumView 信封无 total_page 字段（2026-10-22 实测 fid=198 翻到 p=49 空页）：
-                // 末页以空 list 标记，翻页依据=本页有行则可尝试下一页；
-                // 空页返回结果对象（null 只代表传输层失败，两者必须可区分）
-                val totalPages = if (rows.isEmpty()) page else page + 1
-                PageResult(rows, page, totalPages)
+                // 信封在 parsePage 里分型：success=false 是服务端明确拒绝（登录限定板块 / 权限不足），不得吞成「空板块」；
+                // 形态不对（网关页 / 拦截页 / 字段变了）回 null 按失败报，同样不冒充空页（R1-01）。
+                // 空页返回结果对象（null 只代表没取到，两者必须可区分）
+                parsePage(conn.inputStream.bufferedReader().readText(), page)
             } finally {
                 conn.disconnect()
             }

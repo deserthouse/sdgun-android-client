@@ -12,6 +12,8 @@ object DebugFaultStore {
     const val ENRICH = "enrich"
     /** 「检查更新」的假应答（批 A2 A-13：available = 有新版本，fail = 连不上；上机验证用） */
     const val UPDATE = "update"
+    /** 板块帖子列表的接下来几次请求回成什么（2026-12-10：验证「形态不对按失败呈现」「后面某一页被拒绝时出失败行」用） */
+    const val BOARD = "board"
     private const val FILE = "debug_faults"
 
     @Synchronized

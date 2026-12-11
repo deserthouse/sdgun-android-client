@@ -133,7 +133,10 @@ object ProfileRepository {
             } catch (e: Exception) { MutationResult.OutcomeUnknown }
         }
 
-    /** 主页可见性（jadx :196：POST type；合成关闭制） */
+    /**
+     * 主页谁能看（jadx PrivacySettingActivity.toNetSetHome：POST type；合成关闭制）。
+     * [type] 是官方的分级：1 所有人 / 2 仅自己 / 3 粉丝 / 4 我关注的人 / 5 互相关注的人（见 feature.account.PrivacySettings）。
+     */
     suspend fun setHomeVisible(token: String, type: Int): MutationResult =
         withContext(Dispatchers.IO) {
             if (token.isBlank()) return@withContext MutationResult.OutcomeUnknown
@@ -267,7 +270,31 @@ object ProfileRepository {
         val relationStatus: Int? = null,
         /** A5-2：一次性 setuserlogin 桥 URL（getUserInfo 响应内嵌；null=响应未携带） */
         val webSessionUrl: String? = null,
+        /**
+         * 隐私设置的当前值，取自同一份返回（2026-12-10，独立复审 R7-04）。官方 App 的隐私设置页读的就是这三个字段
+         * （jadx UserApi.getUserInfor → UserPreference.hide_active / hide_distance / privacy）。
+         * [hideActive]=隐藏在线状态；[hideDistance]=隐藏距离；
+         * [homePrivacy]=主页谁能看，官方的分级：1 所有人 / 2 仅自己 / 3 粉丝 / 4 我关注的人 / 5 互相关注的人。
+         * 响应里没有、或者值认不出 = null（不猜）。
+         */
+        val hideActive: Boolean? = null,
+        val hideDistance: Boolean? = null,
+        val homePrivacy: Int? = null,
     )
+
+    /** 整数字段：没有、或者不是数字 = null（不用 optInt 的 0 冒充） */
+    private fun intField(d: JSONObject, key: String): Int? = when (val v = d.opt(key)) {
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull()
+        else -> null
+    }
+
+    /** 官方的开 / 关写法：1=开，-1=关；别的值认不出 = null */
+    private fun onOff(v: Int?): Boolean? = when (v) {
+        1 -> true
+        -1 -> false
+        else -> null
+    }
 
     data class PersonItem(
         val userId: Long,
@@ -316,6 +343,9 @@ object ProfileRepository {
                 // Q2：relation_status 仅在服务端携带时成立（optInt 缺键会回默认值=猜）
                 relationStatus = if (d.has("relation_status")) d.optInt("relation_status") else null,
                 webSessionUrl = webSessionUrl,
+                hideActive = onOff(intField(d, "hide_active")),
+                hideDistance = onOff(intField(d, "hide_distance")),
+                homePrivacy = intField(d, "privacy"),
             )
         } catch (e: Exception) { null }
     }
@@ -364,6 +394,8 @@ object ProfileRepository {
     /**
      * 解析收藏列表 JSON → CollectRow 列表（纯函数；S05 口径：null=失败/拒绝/未知信封，
      * emptyList=合法成功空）。行字段缺失容忍（schema 全 optional）。
+     * [CollectRow.key] 是收藏记录的编号（取消收藏要用的 id），没有编号就是空的——不再回落成标题
+     * （2026-12-10，R7-01 同批：标题当编号去删收藏删不掉，两篇同标题的行还会被当成同一条）。
      */
     fun parseCollectList(json: String): List<CollectRow>? {
         return try {
@@ -376,7 +408,9 @@ object ProfileRepository {
                     ?: o.optString("name").takeIf { it.isNotBlank() && it != "null" }
                     ?: return@mapNotNull null
                 CollectRow(
-                    key = o.optString("id").ifBlank { o.optString("key").ifBlank { title } },
+                    key = o.optString("id").takeIf { it.isNotBlank() && it != "null" }
+                        ?: o.optString("key").takeIf { it.isNotBlank() && it != "null" }
+                        ?: "",
                     title = title,
                     link = o.optString("link").takeIf { it.startsWith("http") },
                     catName = o.optString("catName").takeIf { it.isNotBlank() && it != "null" },
@@ -730,12 +764,12 @@ object ProfileRepository {
         } catch (e: Exception) { null }
     }
 
-    /** 所回帖的摘要（HTML 片段）去掉标签：表情图写成「[表情]」，其余标签直接去掉，实体还原 */
+    /** 所回帖的摘要（HTML 片段）去掉标签：表情图写成「[表情]」，其余标签直接去掉，实体还原（顺序见 HtmlText） */
     fun plainExcerpt(html: String): String =
-        html.replace(Regex("<img[^>]*class=\"[^\"]*img-emoj[^\"]*\"[^>]*>"), "[表情]")
-            .replace(Regex("<[^>]*>"), "")
-            .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-            .replace("&quot;", "\"").trim()
+        HtmlText.decodeEntities(
+            html.replace(Regex("<img[^>]*class=\"[^\"]*img-emoj[^\"]*\"[^>]*>"), "[表情]")
+                .replace(Regex("<[^>]*>"), ""),
+        ).trim()
 
     suspend fun fetchMyReplies(token: String, page: Int): PrivateResult<List<MyReplyRow>> =
         withContext(Dispatchers.IO) {

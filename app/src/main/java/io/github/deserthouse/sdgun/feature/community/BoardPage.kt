@@ -58,6 +58,15 @@ import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.BoardListRepository
 
 /**
+ * 顶栏要不要摆回展开的位置（纯函数，JVM 可测）：只有筛选真的变了才要。
+ * 页面第一次进入组合不要——顶栏本来就是展开的；从返回栈回来也不要——收起状态和列表位置都由 rememberSaveable
+ * 恢复了，复位会把列表顶下去一个顶栏的高度（av19 F1）。[seenOrder] / [seenType] 是上一次进这段时的筛选值，
+ * [seen] 为 false 表示还没有上一次。空串是合法的筛选值（默认排序 / 全部分类），所以「有没有上一次」另记一个布尔。
+ */
+internal fun topBarResetNeeded(seen: Boolean, seenOrder: String, seenType: String, order: String, type: String): Boolean =
+    seen && (seenOrder != order || seenType != type)
+
+/**
  * 板块页（G2-A04）：forumView 七排序+forumDetail 元数据/筛选 chips+置顶区隔。
  * UiState 覆盖初始/加载/数据/空/失败；排序切换先取消旧请求再重置游标。
  * R5（U3-a）：orders/threadTypes chips 接 VM（筛选变化=新代际重拉）；meta 在手即常驻显示
@@ -89,6 +98,25 @@ fun BoardPage(
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    // 换排序 / 点分类之后列表回到第一行（列表状态跟着筛选走），顶栏不会自己回来：它只认手势，程序把列表放回顶上
+    // 不算往上滑，要往上捋一点才出来（2026-12-10，2.6.2 已知第 2 项）。筛选真的变了才把它摆回展开的位置。
+    // 这一段在页面重新进入组合时也会跑（从帖子 / 作者页返回：顶栏的收起状态和列表位置都由 rememberSaveable 恢复），
+    // 那一次不能算换筛选——2026-12-11 调试包整套回归抓到：无条件复位的话，返回后顶栏被展开、列表被顶下去一个顶栏的
+    // 高度（168 像素），「从帖子返回后位置不变」不成立。判法见 topBarResetNeeded：记下上一次的筛选值，比得出「变了」才算。
+    // 第一版只记了「见过一次」，返回时读到的同样是「见过一次」，照样复位（条件写反了，上机 F1 仍然红才看出来）
+    val filterSeen = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val seenOrder = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(currentOrder) }
+    val seenType = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(currentTypeId) }
+    LaunchedEffect(currentOrder, currentTypeId) {
+        val reset = topBarResetNeeded(filterSeen.value, seenOrder.value, seenType.value, currentOrder, currentTypeId)
+        filterSeen.value = true
+        seenOrder.value = currentOrder
+        seenType.value = currentTypeId
+        if (reset) {
+            scrollBehavior.state.heightOffset = 0f
+            scrollBehavior.state.contentOffset = 0f
+        }
+    }
     // 列表的滚动状态放在页面这一层：数据态 / 刷新态 / 旧数据态是三个分支，放在列表组件自己里面的话
     // 一换分支就丢，位置回到顶上
     // 批 A2 收尾：状态跟排序 / 类型走——换排序是另一份列表，要从头看。不这样的话 Compose 的列表按「原来第一行的编号」
@@ -152,7 +180,9 @@ fun BoardPage(
                 ) {
                     androidx.compose.material3.ExtendedFloatingActionButton(
                         onClick = onPostThread,
-                        icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        // 读屏的名字取自图标的说明，不取文字（加长浮动按钮把文字槽的语义清掉了）——
+                        // 图标的说明原来写的是 null，读屏用户听到的是一个没有名字的按钮（2026-12-10，已知第 3 项）
+                        icon = { Icon(Icons.Filled.Edit, contentDescription = "发帖") },
                         text = { Text("发帖") },
                     )
                 }

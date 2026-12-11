@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -65,8 +65,13 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     var users by androidx.compose.runtime.mutableStateOf<UiState<List<ProfileRepository.PersonItem>>>(
         UiState.Empty("输入关键词搜索用户"))
 
-    private var job: kotlinx.coroutines.Job? = null
-    private val seq = java.util.concurrent.atomic.AtomicInteger(0)
+    // 两个页签各用一个任务槽、各数各的序号（2026-12-10，独立复审 R8-06）。原来两边共用一个：圈子搜索还在路上时
+    // 切到用户页签再搜，圈子里那一次被取消，「搜索中…」留在那儿没人再写它——切回去就一直转，也没有重试入口。
+    private val jobs = arrayOfNulls<kotlinx.coroutines.Job>(2)
+    private val seqs = listOf(
+        java.util.concurrent.atomic.AtomicInteger(0),
+        java.util.concurrent.atomic.AtomicInteger(0),
+    )
 
     fun search(
         searchTopics: suspend (String) -> List<BoardListRepository.TopicSearchRow>?,
@@ -74,14 +79,14 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     ) {
         val kw = query.trim()
         if (kw.isBlank()) return
-        val mySeq = seq.incrementAndGet()
-        job?.cancel()
+        val mySeq = seqs[mode].incrementAndGet()
+        jobs[mode]?.cancel()
         when (mode) {
             0 -> {
                 topics = UiState.InitialLoading
-                job = scope.launch {
+                jobs[0] = scope.launch {
                     val r = searchTopics(kw)
-                    if (seq.get() != mySeq) return@launch  // 晚结果丢弃（WP3 反例）
+                    if (seqs[0].get() != mySeq) return@launch  // 晚结果丢弃（WP3 反例）
                     topics = when (r) {
                         null -> UiState.RetryableError("圈子搜索失败，可重试")
                         else -> if (r.isEmpty()) UiState.Empty("未找到相关圈子")
@@ -91,9 +96,9 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
             }
             1 -> {
                 users = UiState.InitialLoading
-                job = scope.launch {
+                jobs[1] = scope.launch {
                     val r = searchUsers(kw)
-                    if (seq.get() != mySeq) return@launch
+                    if (seqs[1].get() != mySeq) return@launch
                     users = when (r) {
                         null -> UiState.RetryableError("用户搜索失败，可重试")
                         else -> if (r.isEmpty()) UiState.Empty("未找到相关用户")
@@ -199,28 +204,34 @@ fun SearchPage(
                         Text(st.error, style = MaterialTheme.typography.bodyLarge)
                         TextButton(onClick = { runSearch() }) { Text("重试") }
                     }
-                    is UiState.Data<*> -> LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                    ) {
+                    is UiState.Data<*> -> {
                         @Suppress("UNCHECKED_CAST")
-                        items(st.value as List<BoardListRepository.TopicSearchRow>,
-                            key = { it.link ?: it.name }) { row ->
-                            ListItem(
-                                // A0-1：圈子图标 / 用户头像用真图（此前只有文字）
-                                leadingContent = {
-                                    BoardIcon(url = row.icon, fallbackName = row.name)
-                                },
-                                headlineContent = { Text(row.name) },
-                                // 行下面的小字：板块树里找出来的板块写它所在的分组，站方圈子搜索的结果写 link
-                                supportingContent = { (row.hint ?: row.link)?.let { Text(it, maxLines = 1) } },
-                                // WP3/A1104-S04：圈行真实点击（link→openLink 链=TargetParser 原生升级）；
-                                // 缺 link 诚实禁点
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable(enabled = row.link != null) {
-                                        row.link?.let(onOpenUrl)
+                        val rows = st.value as List<BoardListRepository.TopicSearchRow>
+                        // 2026-12-10（R7-01 同类）：同名的圈子不止一个，link 也可能是空的——原来的 key「link 或名字」撞上即崩
+                        val keys = remember(rows) {
+                            io.github.deserthouse.sdgun.core.designsystem.ListKeys.of(rows) { it.link ?: it.name }
+                        }
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            itemsIndexed(rows, key = { i, _ -> keys[i] }) { _, row ->
+                                ListItem(
+                                    // A0-1：圈子图标 / 用户头像用真图（此前只有文字）
+                                    leadingContent = {
+                                        BoardIcon(url = row.icon, fallbackName = row.name)
                                     },
-                            )
+                                    headlineContent = { Text(row.name) },
+                                    // 行下面的小字：板块树里找出来的板块写它所在的分组，站方圈子搜索的结果写 link
+                                    supportingContent = { (row.hint ?: row.link)?.let { Text(it, maxLines = 1) } },
+                                    // WP3/A1104-S04：圈行真实点击（link→openLink 链=TargetParser 原生升级）；
+                                    // 缺 link 诚实禁点
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable(enabled = row.link != null) {
+                                            row.link?.let(onOpenUrl)
+                                        },
+                                )
+                            }
                         }
                     }
                     else -> {}
@@ -238,32 +249,38 @@ fun SearchPage(
                         Text(st.error, style = MaterialTheme.typography.bodyLarge)
                         TextButton(onClick = { runSearch() }) { Text("重试") }
                     }
-                    is UiState.Data<*> -> LazyColumn(
-                        Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                    ) {
+                    is UiState.Data<*> -> {
                         @Suppress("UNCHECKED_CAST")
-                        items(st.value as List<ProfileRepository.PersonItem>,
-                            key = { it.userId }) { u ->
-                            ListItem(
-                                leadingContent = {
-                                    io.github.deserthouse.sdgun.core.image.UserAvatar(
-                                        url = u.head, name = u.name, sizeDp = 40.dp, uid = u.userId,
-                                    )
-                                },
-                                headlineContent = { Text(u.name) },
-                                supportingContent = { u.extra?.let { Text(it, maxLines = 1) } },
-                                modifier = Modifier.fillMaxWidth()
-                                    .clickable(enabled = u.userId > 0) { onOpenUser(u.userId) },
-                            )
+                        val found = st.value as List<ProfileRepository.PersonItem>
+                        // 同一个人在结果里出现两次时两行的 key 相同即崩（2026-12-10，R7-01 同类）
+                        val keys = remember(found) {
+                            io.github.deserthouse.sdgun.core.designsystem.ListKeys.of(found) { it.userId.toString() }
                         }
-                        item(key = "user_hint") {
-                            Text(
-                                "点击用户行进入其主页",
-                                Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            itemsIndexed(found, key = { i, _ -> keys[i] }) { _, u ->
+                                ListItem(
+                                    leadingContent = {
+                                        io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                            url = u.head, name = u.name, sizeDp = 40.dp, uid = u.userId,
+                                        )
+                                    },
+                                    headlineContent = { Text(u.name) },
+                                    supportingContent = { u.extra?.let { Text(it, maxLines = 1) } },
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clickable(enabled = u.userId > 0) { onOpenUser(u.userId) },
+                                )
+                            }
+                            item(key = "user_hint") {
+                                Text(
+                                    "点击用户行进入其主页",
+                                    Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                     else -> {}

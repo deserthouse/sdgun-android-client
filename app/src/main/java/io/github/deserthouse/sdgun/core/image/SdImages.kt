@@ -350,9 +350,38 @@ fun UserAvatar(url: String?, name: String?, sizeDp: Dp, uid: Long = 0, modifier:
         maxEdge = 256,
     ) {
         Text(
-            name?.firstOrNull()?.toString() ?: "?",
+            avatarLetter(name),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/**
+ * 头像圆标里的那一个字（纯函数，JVM 可测）：名字里第一个不是标点的字。
+ * 名字以括号、引号、空格开头时原来直接取第一个字——圆里画的是一个括号（2026-12-10，已知第 7 项）。
+ * 字母、数字、汉字都算字；一个字都没有的（只有符号、表情）取第一个不是空白的；空的回「?」。
+ */
+internal fun avatarLetter(name: String?): String {
+    if (name.isNullOrBlank()) return "?"
+    name.firstOrNull { it.isLetterOrDigit() }?.let { return it.toString() }
+    // 一个字都没有的：表情这类符号可以当首字，标点和空白跳过。表情在字符串里占两个字符，要成对取
+    var i = 0
+    while (i < name.length) {
+        val c = name[i]
+        val skipped = when (Character.getType(c).toByte()) {
+            Character.CONNECTOR_PUNCTUATION, Character.DASH_PUNCTUATION, Character.START_PUNCTUATION,
+            Character.END_PUNCTUATION, Character.INITIAL_QUOTE_PUNCTUATION, Character.FINAL_QUOTE_PUNCTUATION,
+            Character.OTHER_PUNCTUATION, Character.SPACE_SEPARATOR, Character.LINE_SEPARATOR,
+            Character.PARAGRAPH_SEPARATOR -> true
+            else -> false
+        }
+        if (!skipped) {
+            return if (c.isHighSurrogate() && i + 1 < name.length && name[i + 1].isLowSurrogate()) {
+                name.substring(i, i + 2)
+            } else c.toString()
+        }
+        i++
+    }
+    return "?"
 }

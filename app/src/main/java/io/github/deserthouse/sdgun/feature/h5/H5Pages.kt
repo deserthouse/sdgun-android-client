@@ -36,9 +36,11 @@ import io.github.deserthouse.sdgun.web.WebState
 
 /**
  * U3-c（F23~27）：H5 容器 + 服务入口（配置驱动）。
- * URL 契约 2026-10-25 经代理实采（签到/注册/找回 200 实证，防猜 URL）；
+ * URL 契约 2026-10-25 经代理实采（状态码 200 只说明地址通，不说明页面对——见下面签到那条的教训）；
  * 商城=官方外链 mall（域外→系统浏览器，AR-01 域外不进带桥 WebView）；
  * 发现/附近=官方原生功能，原生实现前诚实占位不开放。
+ * 「注册账号」「找回密码」两行 2026-12-10 撤掉：那两个地址是死路（手机版、电脑版都只回「未定义操作」，
+ * register0526 只写「请下载APP后注册」），官方在 App 里办。登录页留一句说明。
  */
 
 enum class H5Mode { BRIDGED, EXTERNAL, PLACEHOLDER }
@@ -58,8 +60,6 @@ object H5Catalog {
         // 签到行撤回（2026-10-25 装机实拍反例）：dsu_paulsign 插件不存在于本站
         // （HTTP 200 实为 Discuz"插件不存在"错误页——状态码探测≠内容在）；
         // mag1 原生签到端点未在静态编目（clockIncommentDel 为其删评论），真实签到=待测绘
-        H5Entry("注册账号", "站方注册页", "${BASE}member.php?mod=register", H5Mode.BRIDGED),
-        H5Entry("找回密码", "站方找回流程", "${BASE}member.php?mod=logging&action=lostpasswd", H5Mode.BRIDGED),
         H5Entry("商城", "官方外链商城，系统浏览器打开", "https://vmall.hhg365.cn/", H5Mode.EXTERNAL),
         H5Entry("发现", "官方原生功能——原生实现前不开放", "", H5Mode.PLACEHOLDER),
         H5Entry("附近", "需定位权限——原生实现前不开放", "", H5Mode.PLACEHOLDER),
@@ -128,6 +128,9 @@ fun H5Container(
     onOpenExternal: (String) -> Unit,
 ) {
     val primaryArgb = MaterialTheme.colorScheme.primary.toArgb()
+    // 网页里的图片点了开查看器、站外链接点了弹对话框——浮层在根部画（AppRoot 里的 WebOverlayHosts），
+    // 这个容器和兼容壳一样置位即出；离开时清掉
+    ClearWebOverlaysOnExit(state)
     Scaffold(
         topBar = {
             TopAppBar(

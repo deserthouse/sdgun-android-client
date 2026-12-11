@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -246,12 +247,17 @@ fun CollectListBody(
     onRemove: ((CollectItem) -> Unit)? = null,
     removingIds: Set<String> = emptySet(),
 ) {
+    // 2026-12-10（R7-01）：真实行的 tid 一律是 0，key 不能再取「tid_标题」——两篇同标题的收藏同时上屏即崩。
+    // 有记录编号的用编号，没有的（合成行）用标题，再经 ListKeys 去重（列表的内容作用域不是组合作用域，key 在外面算好）
+    val keys = io.github.deserthouse.sdgun.core.designsystem.rememberListKeys(data.items) {
+        it.recordId.ifBlank { it.title }
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(data.items, key = { "${it.tid}_${it.title}" }) { c ->
+        itemsIndexed(data.items, key = { i, _ -> keys[i] }) { _, c ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = c.tid > 0 || c.link != null,

@@ -1,9 +1,7 @@
 package io.github.deserthouse.sdgun.feature.community
 import android.view.ViewGroup
-import io.github.deserthouse.sdgun.feature.media.GalleryScreen
 import io.github.deserthouse.sdgun.core.designsystem.prettyTitle
 import io.github.deserthouse.sdgun.core.designsystem.ErrorOverlay
-import io.github.deserthouse.sdgun.compat.web.ExternalLinkDialog
 import io.github.deserthouse.sdgun.core.designsystem.AppBottomBar
 import io.github.deserthouse.sdgun.data.repository.AppPrefs
 import android.webkit.WebView
@@ -101,14 +99,8 @@ fun HomeScreen(
         }
     }
 
-    state.externalLink?.let { url ->
-        ExternalLinkDialog(url = url, onDismiss = { state.externalLink = null })
-    }
-
-    // AF-03：图片查看器（帖子图片点击触发，GalleryBridge 置 state.gallery）
-    state.gallery?.let { g ->
-        GalleryScreen(data = g, onClose = { state.closeGallery() })
-    }
+    // 外链对话框和图片查看器在根部画（AppRoot 里挂的 feature.h5.WebOverlayHosts）；离开这里时把它们清掉
+    io.github.deserthouse.sdgun.feature.h5.ClearWebOverlaysOnExit(state)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,

@@ -216,24 +216,8 @@ fun SettingsScreen(
                         }
                     }
 
-                    // X1-3/A1104-F28：安全与隐私入口（登录态；经 navController 路由）
-                    if (onOpenSecurity != null && prefs.apiToken.value.isNotBlank()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("安全与隐私", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "在线状态/距离/主页可见性（与官方 App 同步）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = { onOpenSecurity() }) { Text("进入") }
-                        }
-                    }
+                    // X1-3/A1104-F28「安全与隐私」入口 2026-12-10 挪到「账户」卡（独立复审 R7-02：它原来包在调试卡里，
+                    // 正式包进不去）
 
                     // U3-b 合成个人数据（零触网）：访客/历史/关注/收藏/消息/通知页
                     // 无凭据装机的三态走查用；off=真端点（真实读链需登录）
@@ -332,7 +316,34 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                // A-04：清除中禁重复点击；完成回调（Cookie 实际删完）才显示成功
+                // X1-3/A1104-F28：安全与隐私（在线状态 / 距离 / 主页谁能看，与官方 App 通用）。
+                // 2026-12-10 从「开发者」卡挪到这里——原来包在调试卡里，正式包进不去（独立复审 R7-02）。
+                // 三项都是账号上的设置，登录后才进得去；游客看到的是怎么进
+                if (onOpenSecurity != null) {
+                    val apiToken by prefs.apiToken.collectAsStateCompat()
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("安全与隐私", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                if (apiToken.isNotBlank()) "隐藏在线状态、隐藏距离、主页谁能看"
+                                else "登录后可以设置：隐藏在线状态、隐藏距离、主页谁能看",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (apiToken.isNotBlank()) {
+                            TextButton(onClick = { onOpenSecurity() }) { Text("进入") }
+                        }
+                    }
+                }
+                // A-04：清除中禁重复点击；完成回调（Cookie 实际删完）才显示成功。
+                // 这一项只清应用内网页保存的论坛登录信息，不动本应用的登录——要退出登录，用「我的」页的「退出登录」
+                // （2026-12-10，独立复审 R7-16 / R8-03：原来的完成文案写「本应用已退出登录状态」，实际没有）
                 var clearing by remember { mutableStateOf(false) }
                 var done by remember { mutableStateOf(false) }
                 Row(
@@ -341,12 +352,13 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("清除论坛登录态", style = MaterialTheme.typography.bodyLarge)
+                        Text("清除网页的登录信息", style = MaterialTheme.typography.bodyLarge)
                         Text(
                             when {
                                 clearing -> "清除中…"
-                                done -> "已清除，本应用已退出登录状态"
-                                else -> "仅清理本应用内的 Cookie；不影响其他应用与服务器端账号"
+                                done -> "已清除网页的登录信息；本应用的登录没有变"
+                                else -> "只清除应用内网页（论坛网页版）保存的登录信息，不动本应用的登录；" +
+                                    "要退出登录，用「我的」页的「退出登录」"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

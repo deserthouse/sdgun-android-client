@@ -120,7 +120,25 @@ fun ProfilePage(
                         }
                     }
 
-                    else -> {}
+                    // 2026-12-10（独立复审 R7-17）：登录过期原来落到下面的 else，资料区一片空白、没有任何提示。
+                    // 「重新登录」清掉过期的登录，这一页随即换成登录表单
+                    UiState.AuthRequired -> Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text("登录已过期，请重新登录", style = MaterialTheme.typography.bodyMedium)
+                        TextButton(
+                            onClick = onLogout,
+                            contentPadding = PaddingValues(0.dp),
+                        ) { Text("重新登录", style = MaterialTheme.typography.labelLarge) }
+                    }
+
+                    else -> Text(
+                        "资料没能显示，请稍后再试",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp),
+                    )
                 }
                 // U3-b 功能入口行（F18/19）：导航入口不依赖资料加载态（资料失败时仍可达）
                 if (onOpenPeople != null) {

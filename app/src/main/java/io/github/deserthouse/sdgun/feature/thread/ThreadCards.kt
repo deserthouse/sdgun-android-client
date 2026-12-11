@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -187,6 +188,96 @@ private object PostImageCache {
 /** 批 A2 / A-13：「清除缓存」时清空帖子图片的内存缓存（只丢引用、不 recycle） */
 internal fun clearPostImageCache() = PostImageCache.evictAll()
 
+/**
+ * 帖子里一张图占多大的框：高宽比（宽 / 高）钳在 [1/3, 3]，和这张图是不是因此只显示了一部分。
+ *
+ * 比框更长的长图（宽 / 高 < 1/3，手机长截图常见）：框是 3:1 的高，图从顶上起按框裁着画，右下角带「长图」角标。
+ * 2026-12-10（独立复审 R2-07）之前只钳了框、画法照旧是按宽度铺满、上下居中——长图在框里被裁成了中间一段，
+ * 开头看不到，也没有任何提示。（审查写的「图画到框外、压住下面的内容」上机核过不成立：foundation 1.8.2 的
+ * [Image] 自带 clipToBounds，图出不去了。）
+ * 比框更宽的图（宽 / 高 > 3）不裁：按宽度铺满，在框里上下留白。纯函数，JVM 反例见 ReviewBatchTest。
+ */
+internal fun imageBox(ratio: Float): Pair<Float, Boolean> {
+    val box = ratio.coerceIn(1f / 3f, 3f)
+    return box to (ratio < 1f / 3f)
+}
+
+/** 长图夹具落盘的那一串读回来：(还剩几张, 是不是按老画法画)。纯函数，反例见 ReviewBatchTest */
+internal fun parseTallFixture(words: List<String>): Pair<Int, Boolean> {
+    val count = words.indexOf("tall").takeIf { it >= 0 }?.let { words.getOrNull(it + 1)?.toIntOrNull() }
+    return (count?.coerceAtLeast(0) ?: 0) to ("fill" in words)
+}
+
+/**
+ * 调试包的长图夹具（上机核 R2-07 用）：接下来这么多次帖子图片不去网上取，直接画一张竖得很长的合成图（十段颜色不同的横条，
+ * 每段高 = 宽，宽 / 高 = 1 / 10）。2026-12-10 实测近 900 张真实帖子图片，最窄的宽高比是 0.346，没有一张比框（1/3）更长——
+ * 不上夹具，这一条在真数据上核不了。
+ * 广播：`am broadcast -a io.github.deserthouse.sdgun.FAULT --es target tallimage --es kind tall --ei count N`（off 撤掉）。
+ * kind 填 fill = 夹具照换、可是按 2.6.1 及以前的画法画（[legacy]：按宽度铺满、上下居中、不带角标）：
+ * 上机检查拿它当反例——同一个夹具，新老两种画法各跑一遍。
+ * 和别的故障一样写完落盘、冷启后取回。只有 debug 构建的接收器会调它（[set]），release 里没人打开。
+ */
+internal object TallImageFixture {
+    private const val KEY = "tall_image"
+
+    /** 还剩几张帖子图片要换成长图 */
+    @Volatile
+    var left = 0
+        private set
+
+    /** 对照用：true = 长图按 2.6.1 及以前的画法画（按宽度铺满、在框里上下居中、不带「长图」角标） */
+    @Volatile
+    var legacy = false
+        private set
+
+    fun set(count: Int, legacyDraw: Boolean = false) {
+        left = count.coerceAtLeast(0)
+        legacy = legacyDraw
+        persist()
+    }
+
+    fun restore() {
+        val (count, legacyDraw) = parseTallFixture(
+            io.github.deserthouse.sdgun.core.model.DebugFaultStore.take(KEY)?.split(' ') ?: emptyList(),
+        )
+        left = count
+        legacy = legacyDraw
+    }
+
+    /** 这一张要不要换成长图：还有名额就要，并少一个名额；没有 = false（照常去网上取） */
+    fun claim(): Boolean = synchronized(this) {
+        if (left <= 0) return@synchronized false
+        left--
+        persist()
+        true
+    }
+
+    private fun persist() {
+        // 落盘的写法：「tall 还剩几张」，对照开着的话前面再加一个 fill
+        val words = listOfNotNull(if (legacy) "fill" else null, if (left > 0) "tall" else null, if (left > 0) left.toString() else null)
+        io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(KEY, words.joinToString(" ").ifBlank { null })
+    }
+
+    /** 竖得很长的一张图：十段颜色不同的横条，段与段之间一道白线，一眼看得出显示到了第几段 */
+    fun make(width: Int = 600, bands: Int = 10): android.graphics.Bitmap {
+        val bmp = android.graphics.Bitmap.createBitmap(width, width * bands, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val paint = android.graphics.Paint()
+        val colors = intArrayOf(
+            0xFFE57373.toInt(), 0xFFBA68C8.toInt(), 0xFF64B5F6.toInt(), 0xFF4DB6AC.toInt(), 0xFF81C784.toInt(),
+            0xFFFFF176.toInt(), 0xFFFFB74D.toInt(), 0xFFA1887F.toInt(), 0xFF90A4AE.toInt(), 0xFF7986CB.toInt(),
+        )
+        for (i in 0 until bands) {
+            val top = (i * width).toFloat()
+            paint.color = colors[i % colors.size]
+            canvas.drawRect(0f, top, width.toFloat(), top + width, paint)
+            paint.color = 0xFFFFFFFF.toInt()
+            canvas.drawRect(0f, top, width.toFloat(), top + 12f, paint)
+        }
+        return bmp
+    }
+}
+
 @Composable
 fun PostImage(url: String, onClick: () -> Unit) {
     var bitmap by remember(url) { mutableStateOf(PostImageCache.get(url)) }
@@ -198,6 +289,13 @@ fun PostImage(url: String, onClick: () -> Unit) {
 
     LaunchedEffect(url, attempt) {
         if (bitmap != null) return@LaunchedEffect          // 缓存里有：不重新取
+        // 调试包的长图夹具（见 TallImageFixture）：命中了就不去网上取
+        if (io.github.deserthouse.sdgun.BuildConfig.DEBUG && TallImageFixture.claim()) {
+            val fixture = TallImageFixture.make()
+            bitmap = fixture
+            PostImageCache.put(url, fixture)
+            return@LaunchedEffect
+        }
         val (decoded, reason) = withContext(Dispatchers.IO) {
             try {
                 // 跳转自己跟（站点会把一部分 https 图片地址 302 到明文，内置的跟法会被应用自己拦掉；见 SdImages.openImageConnection）
@@ -241,16 +339,43 @@ fun PostImage(url: String, onClick: () -> Unit) {
             .clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
         when {
-            bmp != null -> Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "帖子图片",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // A24-05 修正：Compose aspectRatio=宽/高（此前传高/宽=比例反转）
-                    .aspectRatio((bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(1f / 3f, 3f))
-                    .clickable(onClick = onClick),
-            )
+            bmp != null -> {
+                // 画框的高宽比，和这张图是不是被裁着显示的（长图）。见 imageBox
+                val (boxRatio, cropped) = imageBox(bmp.width.toFloat() / bmp.height.toFloat())
+                // 调试包的对照（故障注入 tallimage / fill）：长图按 2.6.1 及以前的画法画，上机检查拿它当反例
+                val old = cropped && io.github.deserthouse.sdgun.BuildConfig.DEBUG && TallImageFixture.legacy
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    // 说明保持不变：上机脚本按「帖子图片」找图；长图另有「长图」角标
+                    contentDescription = "帖子图片",
+                    // 长图按框裁着画、从顶上开始；别的照旧按宽度铺满（宽图在 3:1 的框里上下留白）
+                    contentScale = if (cropped && !old) ContentScale.Crop else ContentScale.FillWidth,
+                    alignment = if (cropped && !old) Alignment.TopCenter else Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        // A24-05 修正：Compose aspectRatio=宽/高（此前传高/宽=比例反转）
+                        .aspectRatio(boxRatio)
+                        // 画不出去：框就是这么多，多出来的部分不出这个框（foundation 的 Image 自己也裁到边界，
+                        // 这里再写一遍是不靠库的默认）
+                        .clipToBounds()
+                        .clickable(onClick = onClick),
+                )
+                if (cropped && !old) {
+                    // 告诉人这张没显示完
+                    androidx.compose.material3.Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                    ) {
+                        Text(
+                            "长图",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
             failed -> Box(placeholder, contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
@@ -450,8 +575,10 @@ fun FloorCard(
                         }
                     }
                 }
+                // 引用的内容是 HTML 片段：和正文走同一套清洗（实体还原、标签剥掉、换行留着）。
+                // 2026-12-10 之前原样显示——「&nbsp;&nbsp;」直接上屏（2.6.1 的 av23_t1_jump_last.png，已知问题 4）
                 floor.quoteText?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall,
+                    Text(cleanText(it), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }

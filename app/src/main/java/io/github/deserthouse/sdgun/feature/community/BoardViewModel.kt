@@ -163,6 +163,11 @@ class BoardViewModel(
                     // 失败：行、状态、页码都不动，只记下原因；重试取的还是这一页
                     appendError = "加载下一页失败，可重试"
                 }
+                pr.authRequired || pr.errorMsg != null -> {
+                    // 站方拒绝了这一页（登录限定板块 / 权限不足）。2026-12-10 之前它落到下面的「空尾页」分支，
+                    // 列表无声到头，看起来像帖子到此为止——现在尾部出失败行，写站方给的原因
+                    appendError = pr.errorMsg?.let { "下一页没有取到：$it" } ?: "下一页被站方拒绝"
+                }
                 pr.rows.isEmpty() -> {
                     if (pr.page > page && pr.totalPages > pr.page) {
                         // 选了分类、连看的这几页里一条这个分类的都没有、原始列表还没到头（BoardListRepository.filterTyped）：

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import io.github.deserthouse.sdgun.core.network.SdApi
 import io.github.deserthouse.sdgun.data.repository.AppPrefs
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -34,7 +32,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,8 +67,6 @@ fun LoginScreen(
      *  齿轮/返回被 TabShell 顶栏盖死（av11 视觉实证，U1/R4 起游客设置入口不可达）；
      *  内嵌时设置齿轮移入表单头行 */
     embedded: Boolean = false,
-    /** A5-1：注册/找回密码走 H5 容器（站方 member 页；null=不显示） */
-    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     var account by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -83,6 +78,12 @@ fun LoginScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var showPwd by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // 游客时写的草稿转给刚登录的账号（2026-12-10，独立复审 R7-05）：在回来源页之前做完——
+    // 发帖面板重新打开时按新所有者读草稿，那时必须已经读得到
+    val draftContext = androidx.compose.ui.platform.LocalContext.current
+    fun adoptGuestDrafts(userId: Long) {
+        io.github.deserthouse.sdgun.data.repository.DraftStore.adoptGuestDrafts(draftContext, userId)
+    }
 
     Scaffold(
         topBar = {
@@ -216,6 +217,7 @@ fun LoginScreen(
                             kotlinx.coroutines.delay(200)
                             io.github.deserthouse.sdgun.core.session.SessionManager.store
                                 .onLogin("fake-debug-token-u3b", "sdgfake", 99999L)
+                            adoptGuestDrafts(99999L)
                             onLoggedIn()
                             busy = false
                             return@launch
@@ -225,6 +227,7 @@ fun LoginScreen(
                                 // A70-03：登录唯一写路=SessionManager（epoch 推进+prefs 持久化一体）
                                 io.github.deserthouse.sdgun.core.session.SessionManager.store
                                     .onLogin(r.token, account, r.userId)
+                                adoptGuestDrafts(r.userId)
                                 onLoggedIn()
                             }
                             is SdApi.LoginResult.CaptchaRequired -> {
@@ -259,25 +262,15 @@ fun LoginScreen(
                     Text("登录")
                 }
             }
-            // A5-1：游客认证入口（注册/找回=站方 H5；webview 壳承载，零账号红线不变）。
-            // 2026-11-02 装机实读修正：首版 Row 被插进 Button 内容作用域（渲染进胶囊内
-            // 不可辨）——A1-9「replace 落点语义」家族，装机读图抓出后移出 Button 块。
-            if (onOpenUrl != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    TextButton(onClick = {
-                        onOpenUrl?.invoke(
-                            "https://bbs.sdgun.com.cn/member.php?mod=register&mobile=2")
-                    }) { Text("注册账号") }
-                    TextButton(onClick = {
-                        onOpenUrl?.invoke(
-                            "https://bbs.sdgun.com.cn/member.php?mod=logging" +
-                                "&action=lostpasswd&mobile=2")
-                    }) { Text("找回密码") }
-                }
-            }
+            // A5-1 原来这里是「注册账号」「找回密码」两个按钮，打开站方的网页。2026-12-10 实测那两个地址都是死路：
+            // 手机版和电脑版的 member.php?mod=register、mod=logging&action=lostpasswd 都只回一页「未定义操作」，
+            // register0526 只写「请下载APP后注册」。官方是在 App 里办的（jadx：注册走 registerV4，手机号加短信码；
+            // 找回密码走 changePasswordMail）。网站版没有这两个页面，这里如实说明，不再给死链接。
+            Text(
+                "注册账号、忘记密码：网站版没有这两个页面，请在官方 App 里办理。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -332,55 +325,6 @@ private fun CaptchaImage(epoch: Long, onRefresh: () -> Unit) {
             else -> CircularProgressIndicator(
                 modifier = Modifier.height(22.dp), strokeWidth = 2.dp,
             )
-        }
-    }
-}
-
-/**
- * 账号页（R-A1 简版）：已登录态展示+退出。完整原生个人中心（myInfo）属 R-A2。
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AccountScreen(
-    prefs: AppPrefs,
-    onBack: () -> Unit,
-) {
-    val account by prefs.apiAccount.collectAsState()
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("我的账号") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("已登录", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary)
-                    Text(account, style = MaterialTheme.typography.titleMedium)
-                    // A-9（AD10）：旧文案说「个人中心、消息与收藏将在后续版本接入」——这些功能早就在了；换成不带技术用语的说法
-                    Text(
-                        "这里的登录和网页版互不影响。消息、收藏、个人中心都可以直接在这里用。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            TextButton(
-                onClick = { io.github.deserthouse.sdgun.core.session.SessionManager.store.onLogout() },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("退出登录（清除本机会话）")
-            }
         }
     }
 }

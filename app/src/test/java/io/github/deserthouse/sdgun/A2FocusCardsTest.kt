@@ -51,7 +51,7 @@ class A2FocusCardsTest {
             .put(pic("https://x/3.jpg"))
             .put(pic("https://x/4.jpg")))!!
         assertEquals(listOf("https://x/1.jpg", "https://x/2.jpg", "https://x/3.jpg"), it1.pics)
-        // 能用的地址一共四个，卡片放三个——第四个用「+N」表示
+        // 能用的地址一共四个，卡片放三格——第 3 格罩着一层，上面写「+2」（从这一格起还有两张，含压在底下的那张）
         assertEquals(4, it1.picCount)
     }
 
@@ -86,5 +86,8 @@ class A2FocusCardsTest {
         assertEquals("", moreLabel(0))
         assertEquals("", moreLabel(3))
         assertEquals("+5", moreLabel(7))
+        // 口径（2026-12-10，独立复审 R5a-02 之后定）：N = 从罩着的第 3 格起还有几张，含第 3 格底下压着的那张
+        assertEquals("+2", moreLabel(4))
+        assertEquals("+3", moreLabel(5))
     }
 }

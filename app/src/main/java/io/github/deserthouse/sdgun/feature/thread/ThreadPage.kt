@@ -66,6 +66,9 @@ import io.github.deserthouse.sdgun.web.GalleryData
 internal fun replyEntryEnabled(isLoggedIn: Boolean, opState: UiState<*>): Boolean =
     !isLoggedIn || opState is UiState.Data<*>
 
+/** 底栏里页码那一块的最小宽度（「12/345」这种最常见的页码放得下）；楼层没到之前先占着它 */
+private val PAGE_SLOT_DP = 64.dp
+
 /** 批 A2 A-17：底部页码的文字。只有一页就没有页码（空串）；越界的当前页收进范围里 */
 internal fun pageLabel(page: Int, total: Int): String =
     if (total <= 1) "" else "${page.coerceIn(1, total)}/$total"
@@ -120,6 +123,12 @@ fun ThreadPage(
     onTogglePoster: () -> Unit,
     onLoadMore: () -> Unit,
     onRetryFloors: () -> Unit,
+    /**
+     * 尾行「第 N 页加载失败」的重试：只重取失败的那一页，已加载的楼层和滚动位置都留着
+     * （ThreadViewModel.retryFooter）。不给就退回 [onRetryFloors]（全量重拉）。
+     * 2026-12-10（独立复审 R2-03）：原来尾行的重试钮接的就是 [onRetryFloors]——点一下几十页全没了，列表回到顶上。
+     */
+    onRetryFooter: () -> Unit = onRetryFloors,
     /** 主楼取不到时的「重试」（A-21 同类，2026-12-03 一键套件里碰到：原来只有「返回」，得退出去重新进） */
     onRetryOp: () -> Unit = {},
     /** Q1 跳楼：输入楼层号直达（VM 统一裁决：已加载即时定位/未加载跨页扫描） */
@@ -252,17 +261,26 @@ fun ThreadPage(
                     onClick = onReply,
                     modifier = Modifier.weight(1f),
                 )
-                if (totalPages > 1) {
-                    val label = pageLabel(visiblePage, totalPages)
-                    TextButton(
-                        onClick = { showPageDialog = true },
-                        modifier = Modifier.semantics {
-                            contentDescription = "翻页，当前第 $visiblePage 页，共 $totalPages 页"
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(label, style = MaterialTheme.typography.labelLarge)
+                when {
+                    totalPages > 1 -> {
+                        val label = pageLabel(visiblePage, totalPages)
+                        TextButton(
+                            onClick = { showPageDialog = true },
+                            modifier = Modifier
+                                .widthIn(min = PAGE_SLOT_DP)
+                                .semantics {
+                                    contentDescription = "翻页，当前第 $visiblePage 页，共 $totalPages 页"
+                                },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelLarge)
+                        }
                     }
+                    // 页码的位置先留出来（2026-12-10，已知第 6 项）：页码要等楼层的第 1 页到了才知道。原来在楼层的第 1 页
+                    // 到之前底栏是「写评论 + 赞」，多页的帖子一有页码，写评论那一条就窄一截、跳一下。
+                    // 楼层还没到之前先占着同样宽的一块；只有一页的帖子这块在列表出现的同时收掉，看不出跳
+                    floorsState is UiState.InitialLoading || floorsState is UiState.Refreshing<*> ->
+                        Spacer(Modifier.width(PAGE_SLOT_DP))
                 }
                 // A3-3/X3-2：底部赞钮（高频拇指区；Pending 禁点）
                 OutlinedButton(
@@ -424,7 +442,7 @@ fun ThreadPage(
                             jumpStatus = jumpState,
                         )
                     }
-                    floorsItems(floorsState, applaudStates, applaudedIds, onApplaud, onRetryFloors, onLoadMore, openViewer, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, footer, onOpenUser)
+                    floorsItems(floorsState, applaudStates, applaudedIds, onApplaud, onRetryFloors, onRetryFooter, onLoadMore, openViewer, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, footer, onOpenUser)
                 }
                 }
                 }
@@ -563,6 +581,7 @@ private fun LazyListScope.floorsItems(
     applaudedIds: Set<Long>,
     onApplaud: (Long) -> Unit,
     onRetryFloors: () -> Unit,
+    onRetryFooter: () -> Unit = onRetryFloors,
     onLoadMore: () -> Unit,
     onOpenImage: (List<String>, Int) -> Unit,
     onOpenUrl: (String) -> Unit = {},
@@ -610,7 +629,7 @@ private fun LazyListScope.floorsItems(
             floorEntries(fs.value, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, onOpenUser)
             // WP5/S06：单一尾行（Footer 状态机唯一消费点——旧双注册 key="more" 崩溃路径根除）
             item(key = "more") {
-                FooterTailRow(footer = footer, onRetry = onRetryFloors, onLoadMore = onLoadMore)
+                FooterTailRow(footer = footer, onRetry = onRetryFooter, onLoadMore = onLoadMore)
             }
         }
 

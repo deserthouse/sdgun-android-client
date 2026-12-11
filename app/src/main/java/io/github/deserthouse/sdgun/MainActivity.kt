@@ -30,7 +30,6 @@ import io.github.deserthouse.sdgun.feature.thread.UserPickerSheet
 import io.github.deserthouse.sdgun.feature.thread.ThreadPage
 import io.github.deserthouse.sdgun.feature.thread.ThreadViewModel
 import io.github.deserthouse.sdgun.feature.thread.uploadTransportFor
-import io.github.deserthouse.sdgun.feature.account.AccountScreen
 import io.github.deserthouse.sdgun.feature.account.LoginScreen
 import io.github.deserthouse.sdgun.feature.account.ProfilePage
 import io.github.deserthouse.sdgun.feature.messages.MessagesPage
@@ -197,6 +196,12 @@ class MainActivity : ComponentActivity() {
                         "enrich" -> io.github.deserthouse.sdgun.web.EnrichBridge.setDebugFault(left)
                         // 批 A2 A-13：「检查更新」的假应答。kind: available（有新版本）/ fail（连不上）/ off
                         "update" -> io.github.deserthouse.sdgun.feature.settings.UpdateCheck.setDebugFixture(kind)
+                        // 2026-12-10：板块帖子列表接下来 count 次请求回成 kind（transport / rejected / malformed）
+                        "board" -> io.github.deserthouse.sdgun.data.repository.BoardListRepository.setFault(kind, count)
+                        // 2026-12-10：接下来 count 次帖子图片换成长图夹具（上机核「长图压住下面的内容」用）；off 撤掉。
+                        // kind 填 fill = 夹具按 2.6.1 及以前的画法画（上机检查的反例）
+                        "tallimage" -> io.github.deserthouse.sdgun.feature.thread.TallImageFixture
+                            .set(if (kind == null || kind == "off") 0 else count, legacyDraw = kind == "fill")
                         else -> io.github.deserthouse.sdgun.data.repository.NewsRepository.setFault(kind, count)
                     }
                 }
@@ -211,6 +216,8 @@ class MainActivity : ComponentActivity() {
             }
             // 上机脚本先注入、再冷启：把上一次进程落盘的故障装回来
             io.github.deserthouse.sdgun.data.repository.NewsRepository.restoreFault()
+            io.github.deserthouse.sdgun.data.repository.BoardListRepository.restoreFault()
+            io.github.deserthouse.sdgun.feature.thread.TallImageFixture.restore()
             io.github.deserthouse.sdgun.core.image.SdImages.restoreDebugFault()
             io.github.deserthouse.sdgun.web.EnrichBridge.restoreDebugFault()
             io.github.deserthouse.sdgun.feature.settings.UpdateCheck.restoreDebugFixture()
@@ -431,6 +438,22 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         }
     }
 
+    /**
+     * 退出登录：撤掉本应用的登录，一并清掉应用内网页的登录信息。
+     * 2026-12-10（独立复审 R7-15 / R8-18）：原来只清本应用的登录，网页组件里论坛域的 Cookie 原样留着——
+     * 在网页里登录过、或者点过「同步网页会话」的人，换号之后应用内打开的论坛网页还是前一个账号的身份。
+     * 按钮上写的「清除本机会话」现在名副其实。清完让网页组件回到游客首页，下次进网页壳不是一张登录态的旧页面。
+     */
+    fun signOut() {
+        io.github.deserthouse.sdgun.core.session.SessionManager.store.onLogout()
+        runCatching {
+            val cookies = android.webkit.CookieManager.getInstance()
+            cookies.removeAllCookies(null)
+            cookies.flush()
+            webView.loadUrl(UrlRules.HOME)
+        }
+    }
+
     /** A1-3：附件下载（系统 DownloadManager；带 WebView Cookie 供站方附件鉴权） */
     fun downloadAttachment(url: String, name: String) {
         runCatching {
@@ -458,6 +481,13 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val mutGateway: MutationGateway =
         if (BuildConfig.DEBUG && mutFakeMode != "off") FakeMutationGateway(mutFakeMode)
         else HttpMutationGateway()
+    // 安全与隐私页在调试包上的假服务（零触网）：进程里只有这一份，放在导航图之外持有——
+    // 进了页面、改了、退出来再进，读到的还是改过的值（跟着页面 remember 的话退出来就丢了）
+    val secFakeService = remember {
+        if (BuildConfig.DEBUG) {
+            io.github.deserthouse.sdgun.feature.account.FakePrivacyService(branch = { mutFakeMode })
+        } else null
+    }
     // A-5（AD06）：聚焦页的数据、当前频道和各频道的滚动位置提到导航图之外持有。
     // 进帖子再返回时 composable("focus") 会从头组合，页内 remember 的东西全部重建——此前因此回到第 1 页、
     // 刚才点的那张卡片不见了。频道、已加载的页、翻页游标、滚动位置都跟着 Activity 活着，返回时原样接上；
@@ -638,7 +668,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     if (BuildConfig.DEBUG && postFake != "off") FakeMutationGateway(postFake)
                     else HttpMutationGateway()
                 val postScope = rememberCoroutineScope()
-                var postOpen by remember(fid) { mutableStateOf(false) }
+                // 面板开没开随返回栈保存（2026-12-10，独立复审 R7-05）：游客在面板里点「去登录」，登录完回到这一页时
+                // 面板重新打开，内容是刚转给这个账号的草稿（原来面板关着，草稿按所有者存、登完就读不回了）
+                var postOpen by androidx.compose.runtime.saveable.rememberSaveable(fid) {
+                    mutableStateOf(false)
+                }
                 var postState by remember(fid) {
                     mutableStateOf<MutationState>(MutationState.Draft)
                 }
@@ -1119,6 +1153,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 onTogglePoster = { tvm.togglePoster(tid) },
                 onLoadMore = { tvm.loadMore(tid) },
                 onRetryFloors = { tvm.retryFloors(tid) },
+                // 尾行的重试只重取失败的那一页（2026-12-10，R2-03）
+                onRetryFooter = { tvm.retryFooter(tid) },
                 onRetryOp = { tvm.start(tid, fid) },
                 onBack = { navController.popBackStack() },
                 isLoggedIn = mutToken.isNotBlank(),
@@ -1347,8 +1383,6 @@ onReplyToQuote = { pid -> openReply(pid) },
                         onLoggedIn = { /* token 翻转自动切到消息面 */ },
                         onOpenSettings = { navController.navigate("settings") },
                         embedded = true,
-                        onOpenUrl = { url -> navController.navigate(
-                            "h5/${Uri.encode("账号服务")}?url=${Uri.encode(url)}") },
                     )
                 } else {
                     val profileFake by prefs.profileFake.collectAsState()
@@ -1425,8 +1459,6 @@ onReplyToQuote = { pid -> openReply(pid) },
                         onLoggedIn = { /* token 翻转自动切到个人面 */ },
                         onOpenSettings = { navController.navigate("settings") },
                         embedded = true,
-                        onOpenUrl = { url -> navController.navigate(
-                            "h5/${Uri.encode("账号服务")}?url=${Uri.encode(url)}") },
                     )
                 } else {
                     val profileFake by prefs.profileFake.collectAsState()
@@ -1543,9 +1575,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                     ProfilePage(
                         state = pState,
                         onBack = {},
-                                                onLogout = {
-                            io.github.deserthouse.sdgun.core.session.SessionManager.store.onLogout()
-                        },
+                        onLogout = { signOut() },
                         onOpenPeople = { kind ->
                             // A-3（AD03）：本人的粉丝 / 关注要带上当前登录身份的用户编号——此前没带，列表页拿到 0 去请求，直接报错
                             navController.navigate(
@@ -1739,7 +1769,8 @@ onReplyToQuote = { pid -> openReply(pid) },
             var collectRemoveVerifyFor by remember(token, profileFake) { mutableStateOf<String?>(null) }
             fun doCollectRemove(item: io.github.deserthouse.sdgun.feature.profile.CollectItem) {
                 val t = token
-                if (t.isBlank()) return
+                // 没有记录编号的行不能删（编号是空的，站方不知道删哪一条）
+                if (t.isBlank() || item.recordId.isBlank()) return
                 val cap = io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value
                 collectRemoveUi[item.recordId] = WriteUi(WriteUiPhase.Pending)
                 collectScope.launch {
@@ -2403,16 +2434,41 @@ onReplyToQuote = { pid -> openReply(pid) },
         }
         composable("security") {
             val secToken by prefs.apiToken.collectAsState()
+            val secUserId by prefs.apiUserId.collectAsState()
+            // 调试包的假服务（零触网）：「写操作假服务」或「合成个人数据」任一打开就走它，装机走查失败弹回用
+            val secMutationFake by prefs.mutationFake.collectAsState()
+            val secProfileFake by prefs.profileFake.collectAsState()
+            val secFake =
+                secFakeService?.takeIf { secMutationFake != "off" || secProfileFake != "off" }
             io.github.deserthouse.sdgun.feature.account.SecurityPage(
                 onBack = { navController.popBackStack() },
                 token = secToken,
                 setPrivacy = { type, privacy ->
-                    io.github.deserthouse.sdgun.data.repository.ProfileRepository
-                        .setPrivacy(secToken, type, privacy)
+                    secFake?.setPrivacy(type, privacy)
+                        ?: io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                            .setPrivacy(secToken, type, privacy)
                 },
                 setHomeVisible = { type ->
-                    io.github.deserthouse.sdgun.data.repository.ProfileRepository
-                        .setHomeVisible(secToken, type)
+                    secFake?.setHomeVisible(type)
+                        ?: io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                            .setHomeVisible(secToken, type)
+                },
+                // 当前的设置和官方 App 同一个来源：取用户资料那份返回里的 hide_active / hide_distance / privacy
+                // （2026-12-10，独立复审 R7-04 / R8-02：此前三个开关的初值是写死的）
+                loadSettings = {
+                    val fake = secFake
+                    if (fake != null) {
+                        fake.load()
+                    } else {
+                        when (val r = io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                            .fetchMyInfo(secToken, secUserId)) {
+                            is io.github.deserthouse.sdgun.data.repository.ProfileRepository.PrivateResult.Ok ->
+                                io.github.deserthouse.sdgun.feature.account.PrivacySettings(
+                                    r.value.hideActive, r.value.hideDistance, r.value.homePrivacy,
+                                )
+                            else -> null
+                        }
+                    }
                 },
             )
         }
@@ -2420,21 +2476,19 @@ onReplyToQuote = { pid -> openReply(pid) },
             LoginScreen(
                 prefs = prefs,
                 onBack = { navController.popBackStack() },
-                onLoggedIn = {
-                    navController.popBackStack("home", inclusive = false)
-                    navController.navigate("account")
-                },
-                onOpenUrl = { url -> navController.navigate(
-                    "h5/${Uri.encode("账号服务")}?url=${Uri.encode(url)}") },
-            )
-        }
-        composable("account") {
-            AccountScreen(
-                prefs = prefs,
-                onBack = { navController.popBackStack() },
+                // 登录成功回到来的那一页（2026-12-10，独立复审 R7-05 / R8-05）。原来写的是 popBackStack("home") 再进账号页：
+                // 栈上多半没有 home，这句什么都不弹，登录页留在栈里——从账号页按返回会落回登录表单；发帖面板里点「登录后发布」
+                // 的人也回不到原来那一页，面板上写着「当前输入已自动保存」的内容登完就找不到了。
+                // 游客写的草稿在登录成功的那一下转给新账号（LoginScreen 里，回到这一页之前）。原来的「我的账号」页
+                // （只剩一个退出登录）随之撤掉，退出登录在「我的」页
+                onLoggedIn = { navController.popBackStack() },
             )
         }
     }
+    // 网页的两个浮层（外链对话框、图片查看器）在根部画，全应用只画这一份：状态从哪个页面置位（兼容壳、H5 容器、
+    // 资讯页的站外链接），对话框就当场出来。2026-12-10 之前只有兼容壳画，别的页面置了位没人画，要等下次进兼容壳才冒出来
+    // （独立复审 R2-02 / R2-04 / R7-22）。见 feature.h5.WebOverlayHosts
+    io.github.deserthouse.sdgun.feature.h5.WebOverlayHosts(state)
 }
 
 /** 一级 tab 壳（A70-01）：底栏唯一挂载点——四个根路由共用；detail/兼容页不挂底栏，

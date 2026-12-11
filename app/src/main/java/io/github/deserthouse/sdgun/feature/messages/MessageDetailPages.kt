@@ -73,7 +73,7 @@ import io.github.deserthouse.sdgun.core.model.WriteUiPhase
  * 会话详情读端点参数测绘标注「待用」（server_topology §5）——真实数据=凭据增量；
  * 发送=写面封存（诚实禁用，同 G4 发布诚实禁用先例）。
  * 通知中心形状按 G3 实测：userNotifyIndex=分类摘要对象、无 list。
- * 权限拒绝态：POST_NOTIFICATIONS 运行时权限被拒→横幅+系统设置入口（F21 路由项）。
+ * 权限拒绝态：POST_NOTIFICATIONS 运行时权限被拒→横幅+系统设置入口（F21 路由项；2026-12-10 起只有调试包出这条横幅，见 NotificationPage）。
  */
 
 /** 会话气泡（合成夹具同形）：me=true=自己发的（右侧）；[text] 是接口给的 HTML 片段（A-08 起按内容块渲染） */
@@ -373,8 +373,9 @@ fun NotificationPage(
     onCategorySelect: ((String?) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
-    // POST_NOTIFICATIONS 运行时权限（targetSdk 33+）：拒绝态给系统设置入口；
-    // 声明在 manifest 缺席时 checkUriPermission 路径不适用——按声明与否呈现横幅
+    // 通知权限的横幅只在调试包里出（2026-12-10，独立复审 R7-27）：应用没有推送通道，也从不申请这个权限，
+    // 正式包里那句「通知权限未开启，无法接收新消息提醒」是在为一个用不到的权限做引导（设置页自己写着收不到离线通知）。
+    // 调试包有本地投递的验证通道（MainActivity 里的 debug 投递、av11 的 C 段），横幅留给它。
     val granted = androidx.core.content.ContextCompat.checkSelfPermission(
         ctx, Manifest.permission.POST_NOTIFICATIONS,
     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -394,7 +395,7 @@ fun NotificationPage(
         containerColor = MaterialTheme.colorScheme.surface,
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (!granted) {
+            if (io.github.deserthouse.sdgun.BuildConfig.DEBUG && !granted) {
                 // F21 权限拒绝态：可辨、可恢复（系统设置入口），不静默
                 Card(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -466,11 +467,16 @@ fun NotificationPage(
 
                 is UiState.Data<*> -> {
                     val d = state.value as NotifyData
+                    // 2026-12-10（R7 的存疑 S9）：两条通知的标题和摘要可以一模一样（同一个人赞了两次、同一条系统通知），
+                    // 原来的 key「标题 + 摘要」撞上即崩
+                    val keys = io.github.deserthouse.sdgun.core.designsystem.rememberListKeys(d.categories) {
+                        it.name + it.summary
+                    }
                     LazyColumn(
                         modifier = Modifier.weight(1f),      // 占横幅和分类条以下的剩余高度
                         contentPadding = PaddingValues(vertical = 6.dp),
                     ) {
-                        items(d.categories, key = { it.name + it.summary }) { c ->
+                        itemsIndexed(d.categories, key = { i, _ -> keys[i] }) { _, c ->
                             // R3/A4-4：link 非空=真链行可点外开（合成行 route 空串不可点）
                             ListItem(
                                 headlineContent = { Text(c.name) },

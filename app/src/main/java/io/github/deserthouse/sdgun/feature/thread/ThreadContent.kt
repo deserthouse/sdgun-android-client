@@ -61,13 +61,22 @@ fun originalImageUrl(url: String): String {
     return if (kept.isEmpty()) url.substring(0, q) else url.substring(0, q + 1) + kept.joinToString("&")
 }
 
-/** 实体解码（&nbsp;&lt;&gt;&amp;&quot;&#39; + 数字实体） */
-internal fun decodeEntities(s: String): String = s
-    .replace(Regex("&#(\\d+);")) { m -> m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value }
-    .replace("&nbsp;", " ")
-    .replace("&lt;", "<").replace("&gt;", ">")
-    .replace("&quot;", "\"").replace("&#39;", "'")
-    .replace("&amp;", "&")
+/** 实体解码。实现只有一份（数据层的 HtmlText，板块标题、「我的回复」摘要也走它）：数字（含十六进制）+ 常用的几个，&amp; 最后解 */
+internal fun decodeEntities(s: String): String =
+    io.github.deserthouse.sdgun.data.repository.HtmlText.decodeEntities(s)
+
+/**
+ * HTML 片段 → 一段纯文字（[pushText] 和引用块的摘要共用，两处的空白规则因此一致）：
+ * `<br>` 是换行、`</p>` 是空一行、其余标签剥掉、实体还原；换行前的空白去掉、三个以上的换行收成两个、两头修掉。
+ * 2026-12-10 之前它是 [pushText] 里的内联代码，引用块没用上——引用里「&nbsp;&nbsp;」「<br>」原样显示（已知问题 4）。
+ */
+internal fun cleanText(raw: String): String = decodeEntities(
+    raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n\n")
+        .let { ANY_TAG.replace(it, "") },
+).replace(Regex("[ \\t\\x0C\\r]+\\n"), "\n")
+    .replace(Regex("\\n{3,}"), "\n\n")
+    .trim()
 
 /** 统一文档序标记：img/video/a 三类一并按 start 排序推进（AF29-04 混排语义） */
 private data class Mark(val start: Int, val end: Int, val kind: String, val payload: String?, val label: String = "")
@@ -88,12 +97,7 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
     var n = 0
 
     fun pushText(raw: String) {
-        var body = decodeEntities(raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n\n")
-            .let { ANY_TAG.replace(it, "") })
-            .replace(Regex("[ \\t\\x0C\\r]+\\n"), "\n")
-            .replace(Regex("\\n{3,}"), "\n\n")
-            .trim()
+        var body = cleanText(raw)
         // B0-2（V2）：站方按 UA 探测输出的视频回退文案是零信息噪声，滤除
         // （B0-2 余项 2026-11-02 兑现：游客真读实采 <video class=mag-video><source src>
         // 形态——SRC_ATTR 匹配区含 source 子元素，机制已覆盖，QSmallItemsTest.V1 锁定）
