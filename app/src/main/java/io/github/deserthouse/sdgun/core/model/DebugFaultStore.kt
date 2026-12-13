@@ -14,7 +14,15 @@ object DebugFaultStore {
     const val UPDATE = "update"
     /** 板块帖子列表的接下来几次请求回成什么（2026-12-10：验证「形态不对按失败呈现」「后面某一页被拒绝时出失败行」用） */
     const val BOARD = "board"
+    /** 「登录过期时的去处」（2026-12-12，独立复审 R8-12）：注入之后，合成数据的那几页（我的回复 / 关注粉丝那一组 / 收藏）
+     *  下一次按登录失效呈现——这几页的登录失效态平常只有站方把令牌作废时才走得到，上机检查要能走到 */
+    const val AUTH = "auth"
     private const val FILE = "debug_faults"
+
+    /** 注入过的那一下算不算数（算完即清）。只有调试包会是真的；正式包里恒为 false */
+    @Synchronized
+    fun takeAuthExpiry(): Boolean =
+        io.github.deserthouse.sdgun.BuildConfig.DEBUG && take(AUTH) != null
 
     @Synchronized
     fun save(key: String, value: String?) {

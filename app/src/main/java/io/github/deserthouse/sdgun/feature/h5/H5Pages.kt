@@ -32,6 +32,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import android.view.ViewGroup
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import io.github.deserthouse.sdgun.core.designsystem.ErrorOverlay
+import io.github.deserthouse.sdgun.web.UrlRules
 import io.github.deserthouse.sdgun.web.WebState
 
 /**
@@ -55,15 +56,31 @@ data class H5Entry(
 object H5Catalog {
     const val BASE = "https://bbs.sdgun.com.cn/"
 
-    val entries: List<H5Entry> = listOf(
-        H5Entry("论坛导读", "站方触屏版首页", "${BASE}forum.php?forumlist=1&mobile=2", H5Mode.BRIDGED),
+    /** 调试包里那一行的标题：上机核「外站地址不进应用内的网页组件」用（2026-12-12，独立复审 R7-14） */
+    const val DEBUG_EXTERNAL_TITLE = "（调试）外站地址进容器"
+
+    val entries: List<H5Entry> = buildList {
+        add(
+            H5Entry("论坛导读", "站方触屏版首页", "${BASE}forum.php?forumlist=1&mobile=2", H5Mode.BRIDGED),
+        )
         // 签到行撤回（2026-10-25 装机实拍反例）：dsu_paulsign 插件不存在于本站
         // （HTTP 200 实为 Discuz"插件不存在"错误页——状态码探测≠内容在）；
         // mag1 原生签到端点未在静态编目（clockIncommentDel 为其删评论），真实签到=待测绘
-        H5Entry("商城", "官方外链商城，系统浏览器打开", "https://vmall.hhg365.cn/", H5Mode.EXTERNAL),
-        H5Entry("发现", "官方原生功能——原生实现前不开放", "", H5Mode.PLACEHOLDER),
-        H5Entry("附近", "需定位权限——原生实现前不开放", "", H5Mode.PLACEHOLDER),
-    )
+        add(H5Entry("商城", "官方外链商城，系统浏览器打开", "https://vmall.hhg365.cn/", H5Mode.EXTERNAL))
+        add(H5Entry("发现", "官方原生功能——原生实现前不开放", "", H5Mode.PLACEHOLDER))
+        add(H5Entry("附近", "需定位权限——原生实现前不开放", "", H5Mode.PLACEHOLDER))
+        // 只在调试包：地址里带着站方的域名、主机是外站（用源码里本来就写着的那一个外站主机——说明页的那条一致性检查
+        // 要求源码里的主机逐个写在说明里，这里不新增主机名）。2.6.2 会把它在应用内的网页组件里打开；现在容器把它挡回去、
+        // 当外链显示地址（h5AllowedHere）。正式包没有这一行，所以也从不去连它
+        if (io.github.deserthouse.sdgun.BuildConfig.DEBUG) {
+            add(
+                H5Entry(
+                    DEBUG_EXTERNAL_TITLE, "上机检查用：应被挡回、显示地址",
+                    "https://vmall.hhg365.cn/page?ref=sdgun.net", H5Mode.BRIDGED,
+                ),
+            )
+        }
+    }
 }
 
 /** 服务列表页（配置驱动；EXTERNAL 标注外开、PLACEHOLDER 禁用行） */
@@ -114,6 +131,13 @@ fun ServicesPage(
 }
 
 /**
+ * H5 容器能不能接这个地址（纯函数，JVM 可测；2026-12-12，独立复审 R7-14）：只有站方自己的主机才在应用内的网页组件里打开
+ * （它带着论坛 Cookie）。别的地址交给外链对话框——显示地址，确认之后才交给系统——这一页退回去。
+ * 资讯卡片的链接在解析时已经按主机分过流（NewsRepository.parseItem），这里是第二道：`h5/…?url=` 这条路由还有别的来处。
+ */
+internal fun h5AllowedHere(url: String): Boolean = UrlRules.isSiteHost(url)
+
+/**
  * H5 容器：共享 WebView 重挂（HomeScreen 同模式）+ 原生顶栏（返回/刷新/外部打开）
  * + 失败覆盖层重试。进入即 loadUrl；swipe 下拉刷新。
  */
@@ -127,6 +151,14 @@ fun H5Container(
     onBack: () -> Unit,
     onOpenExternal: (String) -> Unit,
 ) {
+    if (!h5AllowedHere(url)) {
+        // 不在应用内的网页组件里加载这个地址：退回去，再把它当外链显示出来
+        androidx.compose.runtime.LaunchedEffect(url) {
+            onBack()
+            state.externalLink = url
+        }
+        return
+    }
     val primaryArgb = MaterialTheme.colorScheme.primary.toArgb()
     // 网页里的图片点了开查看器、站外链接点了弹对话框——浮层在根部画（AppRoot 里的 WebOverlayHosts），
     // 这个容器和兼容壳一样置位即出；离开时清掉

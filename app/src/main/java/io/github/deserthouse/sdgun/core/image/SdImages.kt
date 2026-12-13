@@ -2,6 +2,7 @@ package io.github.deserthouse.sdgun.core.image
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -25,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -310,7 +312,13 @@ fun RemoteImage(
             modifier = modifier.clip(shape),
         )
     } else {
-        Box(modifier.clip(shape), contentAlignment = Alignment.Center) {
+        // 调试包：给了地址的图位还在取时描一圈琥珀色、取失败时描一圈红色（2026-12-12）。两种情况画的占位一模一样，单张截图
+        // 分不出来「滚动之后马上截、图还在取」和「取失败」（2.6.2 的证据截图里三处空位都要另截一张才能分清）。
+        // 没给地址的（本来就该画占位，比如没有头像的人）不描。正式包不描
+        val probe = if (io.github.deserthouse.sdgun.BuildConfig.DEBUG && url != null) {
+            Modifier.border(2.dp, if (failed) Color(0xFFF44336) else Color(0xFFFFC107), shape)
+        } else Modifier
+        Box(modifier.clip(shape).then(probe), contentAlignment = Alignment.Center) {
             fallback()
             if (failed && retryLabel && url != null) {
                 Box(

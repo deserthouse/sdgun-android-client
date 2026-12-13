@@ -88,7 +88,8 @@ private val LEADING_BREAK = Regex("^\\s*(?:<br\\s*/?>|</p\\s*>)", RegexOption.IG
  * content HTML → 块流（A70-04 + AF29-04）：
  * - `<img>` → Image（data-original > file > src）；表情图（/smiley、/emotion/）→ Emotion
  * - `<video>`（src/data-src）→ Video（真实可点击外开，原生播放=另立任务）
- * - `<a href>`：媒体扩展名/非论坛内链 → Attachment（文件名取链接文本）；论坛内链 → Link（URL 语义保留）
+ * - `<a href>`：论坛主机上带文件后缀的 → Attachment（文件名取链接文本）；其余（论坛内链、外站链接、外站的文件链接）→ Link
+ *   （URL 语义保留；外站的按外链分流）
  * - 其余文本按 <br>/<p> 断段、剥标签、实体解码，空白段丢弃
  * - 紧跟在文字 / 表情图后面的换行留着（表情后面另起一行）；前面是图片、视频、链接这些独占一行的块就不用
  */
@@ -141,13 +142,16 @@ fun parseContentBlocks(pid: Long, html: String): List<ContentBlock> {
         val label = decodeEntities(ANY_TAG.replace(am.groupValues[2], "")).trim()
         val isMedia = MEDIA_EXT.containsMatchIn(href)
         // R1/S04（A31）：论坛内链不再剥成纯文本——保留 Link 块（openLink 按 UrlRules 分流：
-        // 域内进壳内浏览/原生路由），点击不丢目标；相似域名误判防护=精确 host 后缀判断
-        val isForumInternal = Regex("^(?:https://)?(?:[a-z0-9.-]*\\.)?sdgun\\.com\\.cn(?:/|$)",
-            RegexOption.IGNORE_CASE).containsMatchIn(href)
-        marks += when {
-            isMedia -> Mark(am.range.first, am.range.last + 1, "attach", href,
-                label.ifBlank { href.substringAfterLast('/') })
-            else -> Mark(am.range.first, am.range.last + 1, "link", href, label.ifBlank { href })
+        // 域内进壳内浏览/原生路由），点击不丢目标
+        // 2026-12-12（独立复审 R7-13）：附件块只给论坛这一族主机上的地址（UrlRules.isForumHost，按主机名判）。
+        // 原来只要有文件后缀就是附件块、不看主机——有人在帖子里放一条外站的 .apk 链接、文字写成「官方更新包」，
+        // 也画成「附件：官方更新包」，一点就交给系统下载器开始下载：不显示地址、不用确认，比普通外链还省事。
+        // 外站的文件链接现在按普通外链走（点开先显示地址，确认之后交给系统）
+        val isAttachment = isMedia && io.github.deserthouse.sdgun.web.UrlRules.isForumHost(href)
+        marks += if (isAttachment) {
+            Mark(am.range.first, am.range.last + 1, "attach", href, label.ifBlank { href.substringAfterLast('/') })
+        } else {
+            Mark(am.range.first, am.range.last + 1, "link", href, label.ifBlank { href })
         }
     }
     marks.sortBy { it.start }

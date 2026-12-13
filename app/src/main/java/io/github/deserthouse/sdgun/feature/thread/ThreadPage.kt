@@ -69,9 +69,21 @@ internal fun replyEntryEnabled(isLoggedIn: Boolean, opState: UiState<*>): Boolea
 /** 底栏里页码那一块的最小宽度（「12/345」这种最常见的页码放得下）；楼层没到之前先占着它 */
 private val PAGE_SLOT_DP = 64.dp
 
-/** 批 A2 A-17：底部页码的文字。只有一页就没有页码（空串）；越界的当前页收进范围里 */
-internal fun pageLabel(page: Int, total: Int): String =
-    if (total <= 1) "" else "${page.coerceIn(1, total)}/$total"
+/** 批 A2 A-17：底部页码的文字。只有一页就没有页码（空串）；越界的当前页收进范围里。
+ *  2026-12-12（R6-AS2）：倒序时前面带「倒序」——页码是「当前排序下列表的第几页」，倒序的第 1 页就是最新的楼层，
+ *  不带字样的话屏上停在最后一楼、底栏写着「1/9」，容易被读成「楼层所在的页」 */
+internal fun pageLabel(page: Int, total: Int, descending: Boolean = false): String =
+    if (total <= 1) "" else (if (descending) "倒序 " else "") + "${page.coerceIn(1, total)}/$total"
+
+/**
+ * 「跳楼」对话框输入框下面的那一句（纯函数，JVM 可测；2026-12-12，独立复审 R6-A05）：标签里原来写死「如 3385」，
+ * 帖子没有那么多楼时像是在说这个数。主楼带回复数时写「本帖约 N 楼」（回复数 + 1；站方屏蔽过楼层的会偏，所以写「约」），
+ * 没有回复数、或者认不出数字时是空串（对话框里不放这一句）。
+ */
+internal fun jumpFloorHint(replyCount: String?): String {
+    val n = replyCount?.trim()?.toIntOrNull() ?: return ""
+    return if (n > 0) "本帖约 ${n + 1} 楼" else ""
+}
 
 /**
  * 批 A2 A-17：屏幕最上面可见的楼层在第几页。[floorIndex] 是它在楼层里的下标（列表开头的主楼头、主楼内容块、控制行不算）；
@@ -207,6 +219,10 @@ fun ThreadPage(
                     value = pageInput,
                     onValueChange = { v -> pageInput = v.filter { it.isDigit() }.take(4) },
                     label = { Text("页码（1 ~ $totalPages）") },
+                    // 倒序时页码是从最新一页数起的（2026-12-12，R6-AS2），对话框里说明一句
+                    supportingText = if (descending) ({
+                        Text("倒序：第 1 页是最新楼层")
+                    }) else null,
                     singleLine = true,
                 )
             },
@@ -263,13 +279,17 @@ fun ThreadPage(
                 )
                 when {
                     totalPages > 1 -> {
-                        val label = pageLabel(visiblePage, totalPages)
+                        val label = pageLabel(visiblePage, totalPages, descending)
                         TextButton(
                             onClick = { showPageDialog = true },
                             modifier = Modifier
                                 .widthIn(min = PAGE_SLOT_DP)
                                 .semantics {
-                                    contentDescription = "翻页，当前第 $visiblePage 页，共 $totalPages 页"
+                                    contentDescription = if (descending) {
+                                        "翻页（倒序），当前第 $visiblePage 页，共 $totalPages 页"
+                                    } else {
+                                        "翻页，当前第 $visiblePage 页，共 $totalPages 页"
+                                    }
                                 },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
@@ -371,6 +391,7 @@ fun ThreadPage(
                     }
                 }
                 if (showJumpDialog) {
+                    val jumpHint = jumpFloorHint(opData?.replyCount)
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = { showJumpDialog = false; jumpInput = "" },
                         title = { Text("跳转到楼层") },
@@ -378,7 +399,11 @@ fun ThreadPage(
                             androidx.compose.material3.OutlinedTextField(
                                 value = jumpInput,
                                 onValueChange = { v -> jumpInput = v.filter { it.isDigit() }.take(6) },
-                                label = { Text("楼层号（如 3385）") },
+                                // 标签里不写示例数字（2026-12-12，R6-A05）：主楼带回复数时在下面写本帖大约有多少楼
+                                label = { Text("楼层号") },
+                                supportingText = if (jumpHint.isEmpty()) null else ({
+                                    Text(jumpHint)
+                                }),
                                 singleLine = true,
                             )
                         },

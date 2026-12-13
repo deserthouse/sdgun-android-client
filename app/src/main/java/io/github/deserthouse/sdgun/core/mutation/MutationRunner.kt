@@ -48,4 +48,21 @@ object MutationRunner {
             is MutationResult.OutcomeUnknown -> MutationState.OutcomeUnknown.also { onState(it) }
         }
     }
+
+    /**
+     * 提交，并把每一步都交给 [render]（界面用它落状态）。与 [submit] 只差一处：登录代际变了的那一支，
+     * [submit] 只返回 Draft、不走回调——只拿回调渲染的调用方（点赞、收藏、回复）就停在「进行中」，按钮一直不能点，
+     * 要离开页面才恢复（2026-12-12，独立复审 R7-21）。这里把那一下也交出去；正常路径不多交一次。
+     */
+    suspend fun submitRendering(
+        request: MutationRequest,
+        gateway: MutationGateway,
+        epochCapture: Int,
+        epochCurrent: (Int) -> Boolean,
+        timeoutMs: Long = TIMEOUT_MS,
+        render: (MutationState) -> Unit,
+    ) {
+        val st = submit(request, gateway, epochCapture, epochCurrent, timeoutMs, onState = render)
+        if (st == MutationState.Draft) render(st)
+    }
 }

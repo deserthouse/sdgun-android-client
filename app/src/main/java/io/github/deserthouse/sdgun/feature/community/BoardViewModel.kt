@@ -116,6 +116,12 @@ class BoardViewModel(
         val oldTotal = totalPages
         if (oldRows.isNotEmpty()) {
             listState = UiState.Refreshing(BoardListRepository.PageResult(oldRows, page, totalPages))
+        } else if (listState is UiState.Empty) {
+            // 空态里的下拉刷新（2026-12-12，独立复审 R8-14）：原来这里同样回到 InitialLoading——而空态那一支根本没包下拉刷新，
+            // 这段走不到。现在空态也能下拉：转着圈等，那一句话还在，不闪成骨架屏
+            listState = UiState.Refreshing(
+                BoardListRepository.PageResult(emptyList(), 1, 1, emptyHint = lastEmptyHint),
+            )
         } else {
             listState = UiState.InitialLoading
         }
@@ -205,13 +211,20 @@ class BoardViewModel(
         }
     }
 
+    /** 上一次首屏是空态时界面写的那句话（选了分类时是分类的那句）；空态下拉刷新的期间接着显示 */
+    private var lastEmptyHint: String? = null
+
     private fun applyFirst(pr: BoardListRepository.PageResult?) {
         listState = when {
             pr == null -> UiState.RetryableError("板块加载失败")
             pr.authRequired -> UiState.AuthRequired
             pr.errorMsg != null -> UiState.RetryableError(pr.errorMsg)
-            pr.rows.isEmpty() -> UiState.Empty(pr.emptyHint ?: "该板块暂无帖子")
+            pr.rows.isEmpty() -> {
+                lastEmptyHint = pr.emptyHint
+                UiState.Empty(pr.emptyHint ?: "该板块暂无帖子")
+            }
             else -> {
+                lastEmptyHint = null
                 page = pr.page; totalPages = pr.totalPages
                 rows.clear(); rows.addAll(pr.rows)
                 firstPageGen++

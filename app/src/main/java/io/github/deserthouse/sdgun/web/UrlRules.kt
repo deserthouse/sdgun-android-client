@@ -73,6 +73,58 @@ object UrlRules {
         return Regex("[?&]tid=(\\d+)").find(url)?.groupValues?.get(1)
     }
 
+    // ── 2026-12-12（独立复审 R7-13 / R7-14）：「是不是站方自己的主机」按主机名判 ──
+    // 此前两处是看整条地址里有没有某个子串（资讯链接）、或者根本不看主机（帖子里的文件链接）——
+    // `https://外站/x?ref=sdgun.net`、`https://外站/官方更新包.apk` 都能被当成站内的。判据只认主机名。
+
+    /** 站方自己的两个域：论坛这一族（bbs / app / www）在 sdgun.com.cn 下；接口、文章页、图床（mag1 / picapp）在 sdgun.net 下 */
+    internal val SITE_DOMAINS = listOf("sdgun.com.cn", "sdgun.net")
+
+    /** 论坛这一族。帖子里的「附件块」只认它（2026-12-12 实测：帖子里站内链接的主机只有 app.sdgun.com.cn 与 mag1.sdgun.net） */
+    internal val FORUM_DOMAINS = listOf("sdgun.com.cn")
+
+    private val HOST_PREFIX = Regex("^https?://([^/?#]*)", RegexOption.IGNORE_CASE)
+    private val HOSTNAME = Regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+    private val IPV6_LITERAL = Regex("^\\[[0-9a-f:.]+\\]$")
+    private const val MAX_HOST_LENGTH = 253
+
+    /**
+     * http(s) 地址的主机名（纯字符串解析，JVM 可测；不依赖 android.net.Uri，帖子正文的解析在 JVM 单测里也要走它）。
+     * 取 `://` 之后到第一个 `/`、`?`、`#` 之前的那一段，小写，去掉端口。**认不出的一律回 null**（调用方按「不是站方主机」处理）：
+     * 带 `用户名:口令@` 的、带反斜杠的、带百分号编码的、带空白或其它主机名里不该有的字符的、超过 253 个字符的。
+     * 地址栏与各个解析器对这几种写法各有各的理解（`https://bbs.sdgun.com.cn\@外站/` 在浏览器里主机是外站），
+     * 不去猜，一律不算站内。合法的站方地址不会长成这样。
+     */
+    internal fun urlHost(url: String): String? {
+        val m = HOST_PREFIX.find(url) ?: return null
+        val authority = m.groupValues[1].lowercase()
+        if (authority.isEmpty()) return null
+        if (authority.startsWith("[")) {
+            val end = authority.indexOf(']')
+            if (end < 0) return null
+            val literal = authority.substring(0, end + 1)
+            return literal.takeIf { IPV6_LITERAL.matches(it) }
+        }
+        if (!HOSTNAME.matches(authority.substringBefore(':'))) return null
+        // 端口那一截也要是数字（`主机:abc` 这种写法不认）
+        val port = authority.substringAfter(':', "")
+        if (port.isNotEmpty() && !port.all { it.isDigit() }) return null
+        val host = authority.substringBefore(':')
+        return host.takeIf { it.length <= MAX_HOST_LENGTH }
+    }
+
+    /** [host] 是不是 [domains] 里某一个域，或者它的子域（`x.sdgun.net` 算，`sdgun.net.外站` 不算） */
+    internal fun hostInDomains(host: String?, domains: List<String>): Boolean {
+        val h = host ?: return false
+        return domains.any { h == it || h.endsWith(".$it") }
+    }
+
+    /** 地址的主机是不是站方自己的（两个域及其子域）。认不出主机名的按「不是」 */
+    fun isSiteHost(url: String): Boolean = hostInDomains(urlHost(url), SITE_DOMAINS)
+
+    /** 地址的主机是不是论坛这一族（sdgun.com.cn 及其子域）。认不出主机名的按「不是」 */
+    fun isForumHost(url: String): Boolean = hostInDomains(urlHost(url), FORUM_DOMAINS)
+
     /**
      * H5 分享链接（AF-07）：官方 threadWapPage 单参形态（tid 即可，服务端自解析板块，
      * 实测无需 circle_id——2026-10-15 探针 HTTP 200 实渲染 + 10-09 记录一致）。

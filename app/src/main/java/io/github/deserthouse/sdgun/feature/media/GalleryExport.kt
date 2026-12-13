@@ -81,19 +81,78 @@ object GalleryExport {
         MediaStore.Images.Media.IS_PENDING to 1,
     )
 
-    /** 存进相册。成功返回这一条的地址；任何一步失败都把登记删掉、返回 null */
-    fun saveToPictures(resolver: android.content.ContentResolver, bytes: ByteArray, name: String, mime: String): Uri? {
-        val values = toValues(mediaFields(name, mime))
-        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values) ?: return null
-        return try {
-            resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw java.io.IOException("no stream")
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-            uri
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            null
+    /** 第 [attempt] 次尝试用的文件名（纯函数，JVM 可测；2026-12-12）。0 = 原名；1 = 主干_月日_时分秒；再往后在后面加序号。
+     *  来由：同一张图存到第 33 份，媒体库给这个名字找不到不重名的（原名、「 (1)」~「 (31)」都被占了），发布那一步抛
+     *  IllegalStateException——原来只试一个名字、一律按「保存失败」处理，这一张图往后永远存不进去 */
+    fun retryName(name: String, attempt: Int, nowMillis: Long): String {
+        if (attempt <= 0) return name
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        val stamp = java.text.SimpleDateFormat("MMdd_HHmmss", java.util.Locale.US).format(java.util.Date(nowMillis))
+        return if (attempt == 1) "${stem}_$stamp$ext" else "${stem}_${stamp}_$attempt$ext"
+    }
+
+    /** 最多试几个名字 */
+    const val SAVE_ATTEMPTS = 3
+
+    /** 媒体库那几步的最小形状（JVM 测试给内存实现；设备上 [saveToPictures] 把 ContentResolver 包成它） */
+    internal interface MediaSink {
+        /** 按这个名字登记一行，回它的令牌；登记不上回 null */
+        fun insert(name: String, mime: String): Any?
+
+        /** 写进字节、改成可见；任何一步失败抛异常 */
+        fun publish(token: Any, bytes: ByteArray)
+
+        /** 把没发出去的那一行删掉 */
+        fun discard(token: Any)
+    }
+
+    /**
+     * 存一张图：一个名字不行就换一个再试（纯逻辑，JVM 可测）。成功回这一行的令牌；登记不上、或者几个名字都没发出去，回 null。
+     * 每一次没发出去的都把它登记的那一行删掉，相册里不留半个文件。
+     */
+    internal fun saveWithRetry(sink: MediaSink, bytes: ByteArray, name: String, mime: String, nowMillis: Long): Any? {
+        for (attempt in 0 until SAVE_ATTEMPTS) {
+            val candidate = retryName(name, attempt, nowMillis)
+            // 登记那一步抛了异常多半也是名字的事：换个名字再登记。回 null 是登记不上，不重试
+            val inserted: Any? = try {
+                sink.insert(candidate, mime)
+            } catch (e: Exception) {
+                continue
+            }
+            val token = inserted ?: return null
+            try {
+                sink.publish(token, bytes)
+                return token
+            } catch (e: Exception) {
+                sink.discard(token)
+            }
         }
+        return null
+    }
+
+    /**
+     * 存进相册。成功返回这一条的地址；任何一步失败都把登记删掉、返回 null。
+     * 名字被占满的时候换名字再试（[retryName]，2026-12-12）
+     */
+    fun saveToPictures(resolver: android.content.ContentResolver, bytes: ByteArray, name: String, mime: String): Uri? {
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val sink = object : MediaSink {
+            override fun insert(name: String, mime: String): Any? =
+                resolver.insert(collection, toValues(mediaFields(name, mime)))
+
+            override fun publish(token: Any, bytes: ByteArray) {
+                val uri = token as Uri
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: throw java.io.IOException("no stream")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            }
+
+            override fun discard(token: Any) {
+                runCatching { resolver.delete(token as Uri, null, null) }
+            }
+        }
+        return saveWithRetry(sink, bytes, name, mime, System.currentTimeMillis()) as Uri?
     }
 
     /** 把要分享的那一份写进 [dir]（先清掉上一次留下的，只留最新一份）。纯文件操作，JVM 可测 */

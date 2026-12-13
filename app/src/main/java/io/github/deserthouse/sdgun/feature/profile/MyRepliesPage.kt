@@ -194,6 +194,8 @@ fun MyRepliesPage(
     onOpen: (ProfileRepository.MyReplyRow) -> Unit,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
+    /** 登录过期时的去处（2026-12-12，独立复审 R8-12）：接了就写「去登录」、真的去登录页；null = 只能返回 */
+    onLogin: (() -> Unit)? = null,
 ) {
     Scaffold(
         topBar = {
@@ -215,7 +217,10 @@ fun MyRepliesPage(
                 is UiState.InitialLoading, is UiState.Refreshing -> Center("加载中…")
                 is UiState.Empty -> Center(state.message ?: MY_REPLIES_EMPTY_TEXT)
                 is UiState.RetryableError -> Center(state.error, "重试", onRetry)
-                is UiState.AuthRequired -> Center("登录后可查看我的回复", "返回去登录", onBack)
+                // 按钮原来写「返回去登录」、做的只是返回（2026-12-12，R8-12）
+                is UiState.AuthRequired ->
+                    if (onLogin != null) Center("登录后可查看我的回复", "去登录", onLogin)
+                    else Center("登录后可查看我的回复", "返回去登录", onBack)
                 is UiState.PermissionDenied -> Center(state.message)
 
                 is UiState.Data, is UiState.Stale -> {

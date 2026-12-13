@@ -198,6 +198,11 @@ class MainActivity : ComponentActivity() {
                         "update" -> io.github.deserthouse.sdgun.feature.settings.UpdateCheck.setDebugFixture(kind)
                         // 2026-12-10：板块帖子列表接下来 count 次请求回成 kind（transport / rejected / malformed）
                         "board" -> io.github.deserthouse.sdgun.data.repository.BoardListRepository.setFault(kind, count)
+                        // 2026-12-12：合成数据的私有列表页下一次按登录失效呈现（上机核「登录过期时的去处」用；off 撤掉）
+                        "auth" -> io.github.deserthouse.sdgun.core.model.DebugFaultStore.save(
+                            io.github.deserthouse.sdgun.core.model.DebugFaultStore.AUTH,
+                            if (kind == null || kind == "off") null else "1",
+                        )
                         // 2026-12-10：接下来 count 次帖子图片换成长图夹具（上机核「长图压住下面的内容」用）；off 撤掉。
                         // kind 填 fill = 夹具按 2.6.1 及以前的画法画（上机检查的反例）
                         "tallimage" -> io.github.deserthouse.sdgun.feature.thread.TallImageFixture
@@ -643,7 +648,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         // ── 二级：板块（G2-A04）——挂社区栈，底栏隐藏，返回钮回社区 ──
         composable("board/{fid}?name={name}") { entry ->
             val fid = entry.arguments?.getString("fid")?.toLongOrNull() ?: 0L
-            val fallbackName = entry.arguments?.getString("name") ?: ""
+            // 没带名字（深链、站内不带名字的链接）就是「板块」，不留空（2026-12-12；见 boardDisplayName）
+            val fallbackName = io.github.deserthouse.sdgun.feature.community.boardDisplayName(
+                entry.arguments?.getString("name"))
             // A24-06：状态迁入 BoardViewModel（代际+互斥+空尾页原子；MainActivity 只留路由接线）
             // A-22：ViewModel 由导航图之外的 boardVms 持有——进帖子 / 作者页再返回时行、翻页、筛选都还在。
             // 新打开（新的返回栈条目）照旧从头取：默认排序、第 1 页；只有「返回到已经在看的那一页」才接上
@@ -978,12 +985,14 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             val mutUserId by prefs.apiUserId.collectAsState()
             val draftOwner = DraftStore.ownerOf(mutUserId)
 
+            // 这里只拿回调渲染。用 submitRendering 不用 submit（2026-12-12，独立复审 R7-21）：请求在途时退出登录 / 换号，
+            // runner 那一支只返回 Draft、不走回调，点赞和收藏的「进行中」就没人清——按钮一直不能点
             fun submitMutation(kind: MutationKind, params: Map<String, String>, onState: (MutationState) -> Unit) {
                 val t = mutToken
                 if (t.isBlank()) return
                 val cap = io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value
                 scope.launch {
-                    MutationRunner.submit(
+                    MutationRunner.submitRendering(
                         MutationRequest(kind, params, t), mutGateway, cap,
                         { captured -> io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.isCurrent(captured) },
                     ) { st -> onState(st) }
@@ -1025,6 +1034,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Verify)
                                     applaudedIds.value = applaudedIds.value - pid
                                 }
+                                // 请求在途时退出登录 / 换了号，这一下被作废（2026-12-12，R7-21）：乐观加上的赞撤掉，按钮不再停在「进行中」
+                                MutationState.Draft -> {
+                                    applaudStates[pid] = WriteUi(WriteUiPhase.Idle)
+                                    applaudedIds.value = applaudedIds.value - pid
+                                }
                                 else -> {}
                             }
                         }
@@ -1044,6 +1058,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Failed, st.reason)
                                 is MutationState.OutcomeUnknown ->
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Verify)
+                                // 同上：被作废的那一下不留「进行中」（归属不动）
+                                MutationState.Draft -> applaudStates[pid] = WriteUi(WriteUiPhase.Idle)
                                 else -> {}
                             }
                         }
@@ -1083,6 +1099,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                             collectUi = WriteUi(WriteUiPhase.Failed, st.reason)
                         is MutationState.OutcomeUnknown ->
                             collectUi = WriteUi(WriteUiPhase.Verify)
+                        // 请求在途时退出登录 / 换了号，这一下被作废（2026-12-12，R7-21）：收藏按钮不再停在「进行中」
+                        MutationState.Draft -> collectUi = WriteUi(WriteUiPhase.Idle)
                         else -> {}
                     }
                 }
@@ -1624,7 +1642,11 @@ onReplyToQuote = { pid -> openReply(pid) },
             val pager = repliesVms.getOrCreate("$token|$profileFake") {
                 io.github.deserthouse.sdgun.feature.profile.MyRepliesPager(pageScope) { page ->
                     when (profileFake) {
-                        "data" -> ProfileRepository.PrivateResult.Ok(io.github.deserthouse.sdgun.feature.profile.syntheticMyReplies(page))
+                        "data" -> if (page == 1 && io.github.deserthouse.sdgun.core.model.DebugFaultStore.takeAuthExpiry()) {
+                            ProfileRepository.PrivateResult.AuthExpired
+                        } else {
+                            ProfileRepository.PrivateResult.Ok(io.github.deserthouse.sdgun.feature.profile.syntheticMyReplies(page))
+                        }
                         "empty" -> ProfileRepository.PrivateResult.Ok(emptyList())
                         "error" -> ProfileRepository.PrivateResult.Failed
                         else -> if (token.isBlank()) ProfileRepository.PrivateResult.AuthExpired
@@ -1642,6 +1664,8 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onOpen = { row -> openThread(row.tid, row.pid.takeIf { it > 0 }) },
                 onRetry = { pager.retry() },
                 onLoadMore = { pager.loadMore() },
+                // 登录过期时真的去登录页（2026-12-12，独立复审 R8-12）；登录成功回到这一页，按新的令牌重取
+                onLogin = { navController.navigate("login") },
             )
         }
         // ── U3-b（F18/19）：访客/历史/关注/收藏（合成先行，off=真实读链）──
@@ -1692,6 +1716,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                     state = peopleState,
                     onBack = { navController.popBackStack() },
                     onRetry = { peopleRetry++ },
+                    onLogin = { navController.navigate("login") },
                     listContent = {
                         io.github.deserthouse.sdgun.feature.profile.PeopleListBody(
                             it,
@@ -1722,7 +1747,10 @@ onReplyToQuote = { pid -> openReply(pid) },
 
             LaunchedEffect(token, profileFake, collectRetry) {
                 if (profileFake == "data") {
-                    collectState = UiState.Data(io.github.deserthouse.sdgun.feature.profile.CollectPageData(
+                    // 调试包注入过「登录过期」：这一次按登录失效呈现（上机核「登录过期时的去处」用）
+                    collectState = if (io.github.deserthouse.sdgun.core.model.DebugFaultStore.takeAuthExpiry()) {
+                        UiState.AuthRequired
+                    } else UiState.Data(io.github.deserthouse.sdgun.feature.profile.CollectPageData(
                         listOf(
                             io.github.deserthouse.sdgun.feature.profile.CollectItem(
                                 0, "（合成）原载便携弓制作分享", "收藏于 2026-10-21"),
@@ -1805,6 +1833,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                 state = collectState,
                 onBack = { navController.popBackStack() },
                 onRetry = { collectRetry++ },
+                onLogin = { navController.navigate("login") },
                 listContent = {
                     io.github.deserthouse.sdgun.feature.profile.CollectListBody(
                         it,

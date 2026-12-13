@@ -67,6 +67,13 @@ internal fun topBarResetNeeded(seen: Boolean, seenOrder: String, seenType: Strin
     seen && (seenOrder != order || seenType != type)
 
 /**
+ * 板块页顶栏写的名字（纯函数，JVM 可测）。没有名字就写「板块」。
+ * 2026-12-12：断网、或者首页还没取到的时候，从不带名字的链接（`shuidan://forumThreadList?fid=…`）进板块页，顶栏只有返回箭头——
+ * 路由给的备用名字是空串，不是 null，下面那句「没有名字就写『板块』」走不到（av19 F4、av20 G3、av24 F1a 三张截图里都是）
+ */
+internal fun boardDisplayName(name: String?): String = name?.takeIf { it.isNotBlank() } ?: "板块"
+
+/**
  * 板块页（G2-A04）：forumView 七排序+forumDetail 元数据/筛选 chips+置顶区隔。
  * UiState 覆盖初始/加载/数据/空/失败；排序切换先取消旧请求再重置游标。
  * R5（U3-a）：orders/threadTypes chips 接 VM（筛选变化=新代际重拉）；meta 在手即常驻显示
@@ -159,7 +166,7 @@ fun BoardPage(
                 },
                 title = {
                     Text(
-                        meta?.name ?: "板块",
+                        boardDisplayName(meta?.name),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -204,14 +211,13 @@ fun BoardPage(
                 is UiState.InitialLoading -> io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
                     rows = 6, modifier = Modifier.fillMaxSize())
 
-                is UiState.Empty -> Column(
-                    Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    // 选了分类之后一条都没有时写分类的那句（BoardViewModel 给的 message）；这句原来写死，分类的提示到不了屏上
-                    Text(state.message ?: "该板块暂无帖子", style = MaterialTheme.typography.bodyLarge)
-                }
+                // 2026-12-12（独立复审 R8-14）：空态也包着下拉刷新。原来这一支只有一句话——空板块后来来了新帖、
+                // 想再要一次，只能退出去重进（全页唯一没有出路的分支）
+                is UiState.Empty -> BoardEmpty(
+                    message = state.message ?: "该板块暂无帖子",
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
 
                 is UiState.RetryableError -> Column(
                     Modifier.fillMaxSize(),
@@ -243,15 +249,24 @@ fun BoardPage(
                     }
                     // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一行）；横幅带「重试」
                     val staleMessage = (state as? UiState.Stale<*>)?.error
+                    if (pr.rows.isEmpty()) {
+                        // 空态里下拉的那一下（BoardViewModel.refresh 从空态进来）：那一句话还在，转着圈等
+                        BoardEmpty(
+                            message = pr.emptyHint ?: "该板块暂无帖子",
+                            onRefresh = null,
+                            refreshing = true,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        )
+                    } else {
                     Column(Modifier.fillMaxSize()) {
                         // 刷新失败后的「重试」和下拉刷新一样：也把空着的图（封面、头像）重新取
-                    io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
-                        staleMessage,
-                        onRetry = {
-                            io.github.deserthouse.sdgun.core.image.SdImages.resetFailures()
-                            onRefresh?.invoke()
-                        },
-                    )
+                        io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
+                            staleMessage,
+                            onRetry = {
+                                io.github.deserthouse.sdgun.core.image.SdImages.resetFailures()
+                                onRefresh?.invoke()
+                            },
+                        )
                         io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh(
                             refreshing = state is UiState.Refreshing<*>,
                             onRefresh = { onRefresh?.invoke() },
@@ -264,9 +279,59 @@ fun BoardPage(
                             )
                         }
                     }
+                    }
                 }
 
+
                 else -> {}
+            }
+        }
+    }
+}
+
+/**
+ * 板块页的空态：一句话，包着下拉刷新（2026-12-12，独立复审 R8-14）。[onRefresh] 为 null 是「正在等那一页」——
+ * 空态里下拉之后（BoardViewModel.refresh 从空态进来）那一句话还留在原处，下面写「正在刷新…」
+ *
+ * 这一句话装在一个列表里，不是随手放的：下拉刷新走的是嵌套滚动，要里面会滚动的控件把拖动交上来。
+ * 第一版这里是一个不滚动的 Column——屏上写着「下拉可以刷新」，拉了却没有反应（JVM 的接线锁是绿的；
+ * 2026-12-12 上机检查 av25 D2 抓到：拉两下一次请求都没发，点了排序才把注入的故障用掉）。
+ */
+@Composable
+private fun BoardEmpty(
+    message: String,
+    onRefresh: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+) {
+    io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh(
+        refreshing = refreshing,
+        onRefresh = { onRefresh?.invoke() },
+        modifier = modifier,
+    ) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item(key = "empty") {
+                Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        if (onRefresh != null) {
+                            Text(
+                                if (refreshing) "正在刷新…" else "下拉可以刷新",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

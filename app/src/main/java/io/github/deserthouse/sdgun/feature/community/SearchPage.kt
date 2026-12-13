@@ -59,11 +59,23 @@ import kotlinx.coroutines.launch
  */
 class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     var mode by androidx.compose.runtime.mutableStateOf(0)  // 0=圈子 1=用户
-    var query by androidx.compose.runtime.mutableStateOf("")
-    var topics by androidx.compose.runtime.mutableStateOf<UiState<List<BoardListRepository.TopicSearchRow>>>(
-        UiState.Empty("输入关键词搜索圈子"))
-    var users by androidx.compose.runtime.mutableStateOf<UiState<List<ProfileRepository.PersonItem>>>(
-        UiState.Empty("输入关键词搜索用户"))
+
+    // 查询词的 setter 里做「清空 = 放弃这一轮」（2026-12-12，独立复审 R6-A04）：原来它是普通的状态，search() 对空词直接返回、
+    // 结果态不动——搜过「没有结果」再把输入框清空，结果区还留着上一次的「未找到相关圈子」。现在写进来的是空白就复位
+    private val _query = androidx.compose.runtime.mutableStateOf("")
+    var query: String
+        get() = _query.value
+        set(value) {
+            _query.value = value
+            if (value.isBlank()) abandon()
+        }
+
+    /** 初始提示（两个页签各一句）；清空输入时回到这里 */
+    private val idleTopics: UiState<List<BoardListRepository.TopicSearchRow>> = UiState.Empty("输入关键词搜索圈子")
+    private val idleUsers: UiState<List<ProfileRepository.PersonItem>> = UiState.Empty("输入关键词搜索用户")
+
+    var topics by androidx.compose.runtime.mutableStateOf(idleTopics)
+    var users by androidx.compose.runtime.mutableStateOf(idleUsers)
 
     // 两个页签各用一个任务槽、各数各的序号（2026-12-10，独立复审 R8-06）。原来两边共用一个：圈子搜索还在路上时
     // 切到用户页签再搜，圈子里那一次被取消，「搜索中…」留在那儿没人再写它——切回去就一直转，也没有重试入口。
@@ -72,6 +84,20 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
         java.util.concurrent.atomic.AtomicInteger(0),
         java.util.concurrent.atomic.AtomicInteger(0),
     )
+
+    /**
+     * 放弃这一轮：两个页签的结果都回到初始提示，在途的那一次作废（序号加一、任务取消——它晚到的结果不再落下来）。
+     * 查询词是两个页签共用的，所以两边一起复位。
+     */
+    private fun abandon() {
+        for (i in 0..1) {
+            seqs[i].incrementAndGet()
+            jobs[i]?.cancel()
+            jobs[i] = null
+        }
+        topics = idleTopics
+        users = idleUsers
+    }
 
     fun search(
         searchTopics: suspend (String) -> List<BoardListRepository.TopicSearchRow>?,

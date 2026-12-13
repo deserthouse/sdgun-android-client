@@ -87,6 +87,8 @@ fun peopleLoader(
     fetchReal: suspend (String) -> ProfileRepository.PrivateResult<List<ProfileRepository.PersonItem>>,
 ): suspend () -> UiState<PeoplePageData> = {
     when {
+        // 调试包注入过「登录过期」（DebugFaultStore.AUTH）：这一次按登录失效呈现，上机核「登录过期时的去处」用
+        fakeMode == "data" && io.github.deserthouse.sdgun.core.model.DebugFaultStore.takeAuthExpiry() -> UiState.AuthRequired
         fakeMode == "data" -> UiState.Data(PeoplePageData(syntheticPeople(kind)))
         fakeMode == "empty" -> UiState.Empty("暂无内容")
         fakeMode == "error" -> UiState.RetryableError("（合成）加载失败，可重试")
@@ -142,6 +144,8 @@ fun <T> PeopleScaffold(
     state: UiState<T>,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    /** 登录要登录时的去处（2026-12-12，R8-12）；null = 只能返回，按钮照旧写「返回去登录」 */
+    onLogin: (() -> Unit)? = null,
     listContent: @Composable (T) -> Unit,
 ) {
     Scaffold(
@@ -190,8 +194,10 @@ fun <T> PeopleScaffold(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text("登录后可查看${title}", style = MaterialTheme.typography.bodyLarge)
-                    Button(onClick = onBack, modifier = Modifier.padding(top = 12.dp)) {
-                        Text("返回去登录")
+                    // 2026-12-12（独立复审 R8-12）：按钮原来写「返回去登录」、做的只是返回——退回上一页往往还停在持着过期令牌的页面上。
+                    // 接了去登录的动作就写「去登录」、真的去登录页（登录成功回到这一页，按新的令牌重取）；没接的照旧只能返回
+                    Button(onClick = onLogin ?: onBack, modifier = Modifier.padding(top = 12.dp)) {
+                        Text(if (onLogin != null) "去登录" else "返回去登录")
                     }
                 }
 

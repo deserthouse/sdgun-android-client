@@ -73,14 +73,44 @@ class AppPrefs(context: Context) {
 
     // ---- API 会话（R-A1）：token/账号/utdid，独立于 WebView Cookie 会话 ----
 
-    private val _apiToken = MutableStateFlow(sp.getString(KEY_API_TOKEN, "") ?: "")
+    // 令牌、账号、用户编号经 SessionStorage 落盘：用系统密钥库里的一把密钥包起来再存，不再明文（2026-12-12，独立复审 R7-24）。
+    // 包不了的时候它自己退回原来的三个明文键；升级后第一次启动读到明文会当场迁走。下面三个键名是给上机脚本核对用的
+    private val sessionStore = io.github.deserthouse.sdgun.core.session.SessionStorage(
+        object : io.github.deserthouse.sdgun.core.session.SessionKv {
+            override fun getString(key: String): String? =
+                if (sp.contains(key)) sp.getString(key, null) else null
+
+            override fun getLong(key: String): Long? =
+                if (sp.contains(key)) sp.getLong(key, 0L) else null
+
+            override fun commit(puts: Map<String, Any>, removes: Set<String>) {
+                val e = sp.edit()
+                puts.forEach { (k, v) ->
+                    when (v) {
+                        is String -> e.putString(k, v)
+                        is Long -> e.putLong(k, v)
+                        else -> throw IllegalArgumentException("unexpected value type: ${v::class.java.name}")
+                    }
+                }
+                removes.forEach { e.remove(it) }
+                // 这里用 commit 不用 apply：登录那一下写完要能在磁盘上看到（上机脚本冷启之后读文件核对），失败也只影响这一处
+                e.commit()
+            }
+        },
+        io.github.deserthouse.sdgun.core.session.AesGcmCipher {
+            io.github.deserthouse.sdgun.core.session.keystoreAesKey()
+        },
+    )
+    private val loadedSession: io.github.deserthouse.sdgun.core.session.SessionStorage.Stored? = sessionStore.load()
+
+    private val _apiToken = MutableStateFlow(loadedSession?.token ?: "")
     val apiToken: StateFlow<String> = _apiToken
 
-    private val _apiAccount = MutableStateFlow(sp.getString(KEY_API_ACCOUNT, "") ?: "")
+    private val _apiAccount = MutableStateFlow(loadedSession?.account ?: "")
     val apiAccount: StateFlow<String> = _apiAccount
 
     /** 登录用户 id（getUserInfo POST {id} 契约必需，A70-05） */
-    private val _apiUserId = MutableStateFlow(sp.getLong(KEY_API_USER_ID, 0L))
+    private val _apiUserId = MutableStateFlow(loadedSession?.userId ?: 0L)
     val apiUserId: StateFlow<Long> = _apiUserId
 
     /** 客户端本地设备身份（utdid），首取现生成，终身不变 */
@@ -89,15 +119,14 @@ class AppPrefs(context: Context) {
     }
 
     fun setApiSession(token: String, account: String, userId: Long = 0L) {
-        sp.edit().putString(KEY_API_TOKEN, token).putString(KEY_API_ACCOUNT, account)
-            .putLong(KEY_API_USER_ID, userId).apply()
+        sessionStore.save(io.github.deserthouse.sdgun.core.session.SessionStorage.Stored(token, account, userId))
         _apiToken.value = token
         _apiAccount.value = account
         _apiUserId.value = userId
     }
 
     fun clearApiSession() {
-        sp.edit().remove(KEY_API_TOKEN).remove(KEY_API_ACCOUNT).remove(KEY_API_USER_ID).apply()
+        sessionStore.clear()
         _apiToken.value = ""
         _apiAccount.value = ""
         _apiUserId.value = 0L
@@ -113,9 +142,6 @@ class AppPrefs(context: Context) {
         const val KEY_MUTATION_FAKE = "mutation_fake"
         const val KEY_PROFILE_FAKE = "profile_fake"
 
-        const val KEY_API_TOKEN = "api_token"
-        const val KEY_API_ACCOUNT = "api_account"
-        const val KEY_API_USER_ID = "api_user_id"
         const val KEY_UTDID = "api_utdid"
     }
 }

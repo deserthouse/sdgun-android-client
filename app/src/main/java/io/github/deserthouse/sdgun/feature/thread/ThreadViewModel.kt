@@ -220,9 +220,10 @@ class ThreadViewModel(
     fun clearLocate() { pendingLocate = null }
 
     /**
-     * 跳转到目标楼层：已加载 → 即时定位；未加载 → 切正序+全部楼层后逐页扫描
-     * （直取 fetchFloors，失败同页重试 ≤3 次，护栏 ≤100 页）。用户此前的
-     * 倒序/只看楼主选择会被跳楼重置（跳楼需要位置序，KDoc 如实披露）。
+     * 跳转到目标楼层：已加载 → 即时定位；未加载 → 关掉「只看楼主」、照用户当前的排序逐页扫描
+     * （直取 fetchFloors，失败同页重试 ≤3 次，护栏 ≤100 页）。
+     * 2026-12-12（独立复审 R6-A03）起排序不动：原来一律切回正序——倒序进帖、跳到没加载的楼层，排序被悄悄改回正序。
+     * 「只看楼主」照旧重置：目标不是楼主的楼层时，留着它就看不到目标（见 [jumpNeedsRestart]）。
      */
     fun jumpTo(tid: Long, targetPid: Long? = null, targetFloor: Int? = null) {
         if (targetPid == null && targetFloor == null) return
@@ -241,66 +242,78 @@ class ThreadViewModel(
         jumpJob = scope.launch { jumpScan(tid, targetPid, targetFloor, seq) }
     }
 
-    /** WP5/S05：直取扫描（非 UI 轮询）。传回新页追加进 floors；命中即定位。 */
+    /** WP5/S05：直取扫描（非 UI 轮询）。传回新页追加进 floors；命中即定位。
+     *  2026-12-12（R6-A03）：排序照用户当前的（原来写死正序）；扫描期间「加载更多」不抢同一个游标（与翻页的 pageScan 同一个闸）。 */
     private suspend fun jumpScan(tid: Long, targetPid: Long?, targetFloor: Int?, seq: Int) {
-        descending = false
-        posterOnly = false
-        restartFloors(tid)
+        if (jumpNeedsRestart(posterOnly, floorsState is UiState.RetryableError)) {
+            posterOnly = false
+            restartFloors(tid)
+        }
         // WP5 修正：g 必须在 restartFloors 之后捕获（restart 自增 gen，先捕获=全程代际错配）
         val g = gen.get()
-        // 等首屏就绪（restartFloors 是异步的）
-        var waits = 0
-        while (floorsState is UiState.InitialLoading && gen.get() == g && waits < 200) {
-            kotlinx.coroutines.delay(jumpPollMs); waits++
-        }
-        if (jumpSeq.get() != seq) return
-        if (gen.get() != g) { jumpState = JumpState.Idle; return }  // 楼层被换掉（用户改了排序等）：不再找，也别停在「正在定位」
-        if (floorsState !is UiState.Data<*> && floorsState !is UiState.Empty) {
-            jumpState = JumpState.NotFound(targetPid, targetFloor); return
-        }
-        // 逐页直取（首屏已含 p1；从 p2 开始）
-        var page = floorPage + 1
-        while (page <= minOf(floorTotal, 100) && gen.get() == g) {
-            jumpState = JumpState.Searching(targetPid, targetFloor, page, floorTotal)
-            // 同页重试 ≤3 次（传输失败≠真正NotFound）
-            var fp: ThreadRepository.FloorsPage? = null
-            var attempts = 0
-            while (attempts < 3 && gen.get() == g) {
-                fp = fetchFloors(tid, page, false, null)
-                if (fp != null) break
-                attempts++
-                kotlinx.coroutines.delay(jumpPollMs * 6)
+        paging.set(true)
+        try {
+            // 等首屏就绪（restartFloors 是异步的）
+            var waits = 0
+            while (floorsState is UiState.InitialLoading && gen.get() == g && waits < 200) {
+                kotlinx.coroutines.delay(jumpPollMs); waits++
             }
             if (jumpSeq.get() != seq) return
-            if (gen.get() != g) { jumpState = JumpState.Idle; return }
-            if (fp == null) {
-                jumpState = JumpState.NotFound(targetPid, targetFloor); return  // 诚实：连败不假称扫完
+            if (gen.get() != g) { jumpState = JumpState.Idle; return }  // 楼层被换掉（用户改了排序等）：不再找，也别停在「正在定位」
+            if (floorsState !is UiState.Data<*> && floorsState !is UiState.Empty) {
+                jumpState = JumpState.NotFound(targetPid, targetFloor); return
             }
-            if (fp.floors.isEmpty()) {
-                jumpState = JumpState.NotFound(targetPid, targetFloor); return  // 真正扫完
+            // 逐页直取（首屏已含 p1；从 p2 开始），按用户当前的排序
+            var page = floorPage + 1
+            while (page <= minOf(floorTotal, 100) && gen.get() == g) {
+                jumpState = JumpState.Searching(targetPid, targetFloor, page, floorTotal)
+                // 同页重试 ≤3 次（传输失败≠真正NotFound）
+                var fp: ThreadRepository.FloorsPage? = null
+                var attempts = 0
+                while (attempts < 3 && gen.get() == g) {
+                    fp = fetchFloors(tid, page, descending, null)
+                    if (fp != null) break
+                    attempts++
+                    kotlinx.coroutines.delay(jumpPollMs * 6)
+                }
+                if (jumpSeq.get() != seq) return
+                if (gen.get() != g) { jumpState = JumpState.Idle; return }
+                if (fp == null) {
+                    jumpState = JumpState.NotFound(targetPid, targetFloor); return  // 诚实：连败不假称扫完
+                }
+                if (fp.floors.isEmpty()) {
+                    floorTotal = (page - 1).coerceAtLeast(1)  // 服务端说这一页是空的：到头了，总页数按实际收
+                    break
+                }
+                // 追加新页
+                val merged = (floors.toList() + fp.floors).distinctBy { it.pid }
+                floors.clear()
+                floors.addAll(merged)
+                floorPage = fp.page
+                floorTotal = fp.totalPages
+                floorsState = UiState.Data(
+                    ThreadRepository.FloorsPage(merged, floorPage, floorTotal)
+                )
+                // 命中检查
+                val hit = floors.firstOrNull {
+                    it.pid == targetPid || (targetFloor != null && it.floor == targetFloor)
+                }
+                if (hit != null) {
+                    jumpState = JumpState.Idle
+                    pendingLocate = hit.pid
+                    return
+                }
+                page = floorPage + 1
             }
-            // 追加新页
-            val merged = (floors.toList() + fp.floors).distinctBy { it.pid }
-            floors.clear()
-            floors.addAll(merged)
-            floorPage = fp.page
-            floorTotal = fp.totalPages
-            floorsState = UiState.Data(
-                ThreadRepository.FloorsPage(merged, floorPage, floorTotal)
-            )
-            // 命中检查
-            val hit = floors.firstOrNull {
-                it.pid == targetPid || (targetFloor != null && it.floor == targetFloor)
+            if (jumpSeq.get() != seq) return
+            jumpState = if (gen.get() == g) JumpState.NotFound(targetPid, targetFloor) else JumpState.Idle  // 护栏耗尽/扫完
+        } finally {
+            // 扫过了几页，尾行跟着实际情况摆（扫到最后一页之后就不再是「还有更多」）。楼层被别处换掉的话由那边摆
+            if (gen.get() == g) {
+                paging.set(false)
+                footer = if (floorPage >= floorTotal) Footer.End else Footer.More
             }
-            if (hit != null) {
-                jumpState = JumpState.Idle
-                pendingLocate = hit.pid
-                return
-            }
-            page = floorPage + 1
         }
-        if (jumpSeq.get() != seq) return
-        jumpState = if (gen.get() == g) JumpState.NotFound(targetPid, targetFloor) else JumpState.Idle  // 护栏耗尽/扫完
     }
 
     // ── 翻页（批 A2 / A-17：底部页码「n/N」）──
@@ -388,3 +401,11 @@ class ThreadViewModel(
         else if (jumpState is JumpState.Searching) jumpState = JumpState.Idle
     }
 }
+
+/**
+ * 跳楼之前要不要把楼层从头重取（纯函数，JVM 可测；2026-12-12，独立复审 R6-A03）。两种情况要：
+ * 「只看楼主」开着——关掉它之后列表里得有别人的楼层，目标可能不是楼主的；第 1 页没取到——手上没有可以接着往下扫的东西。
+ * 其余情况不动已经加载的页，从后面接着取。排序不在其列：跳楼照用户当前的排序扫。
+ */
+internal fun jumpNeedsRestart(posterOnly: Boolean, firstPageFailed: Boolean): Boolean =
+    posterOnly || firstPageFailed

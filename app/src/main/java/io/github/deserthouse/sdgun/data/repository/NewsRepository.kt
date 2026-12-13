@@ -253,14 +253,17 @@ object NewsRepository {
         val rawLink = o.optString("link").trim()
         val link = if (rawLink.startsWith("/")) "$RELATIVE_BASE$rawLink" else rawLink
         if (id <= 0 || !link.startsWith("http")) return null
-        // WP1-A：目标派生（一次）——Thread 原生；Web 且站方域（bbs/app/mag1）=Article
-        // 受控容器；其余=External 系统交接。InfoId(id) 不冒充 tid。
+        // WP1-A：目标派生（一次）——Thread 原生；Web 且站方主机 = Article 受控容器；其余 = External 系统交接。
+        // InfoId(id) 不冒充 tid。
+        // 2026-12-12（独立复审 R7-14）：「站方」按主机名判（UrlRules.isSiteHost）。原来看整条地址里有没有 sdgun.com.cn / sdgun.net
+        // 这两个子串——`https://外站/页?ref=sdgun.net` 也被当成站方文章，在应用内带着论坛 Cookie 的网页组件里打开。
+        // 现网的形态实测过（2026-12-12：五个频道 187 条，站方文章全在 mag1.sdgun.net），去向一条不变
         val threadTid = o.optString("type_value").toLongOrNull()?.takeIf { it > 0 && o.optInt("type", 0) == 2 }
         val target = if (threadTid != null) FeedTarget.Thread(threadTid) else when (val t = io.github.deserthouse.sdgun.core.navigation.TargetParser.parse(link)) {
             is io.github.deserthouse.sdgun.core.navigation.Target.Thread ->
                 FeedTarget.Thread(t.tid, t.pid)
             is io.github.deserthouse.sdgun.core.navigation.Target.Web ->
-                if (link.contains("sdgun.com.cn") || link.contains("sdgun.net")) FeedTarget.Article(link)
+                if (io.github.deserthouse.sdgun.web.UrlRules.isSiteHost(link)) FeedTarget.Article(link)
                 else FeedTarget.External(link)
             else -> FeedTarget.External(link)
         }

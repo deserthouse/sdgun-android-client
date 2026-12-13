@@ -136,18 +136,22 @@ class ThreadContentTest {
     }
 
     @org.junit.Test
-    fun `媒体附件链接成 Attachment 块论坛内链成 Link 块`() {
-        val html = "<a href=\"https://f.example/files/kit.zip\">套件下载</a>" +
-            "<a href=\"https://bbs.sdgun.com.cn/forum.php?mod=viewthread&tid=1\">站内帖</a>"
+    fun `论坛主机上的文件链接成 Attachment 块论坛内链与外站的文件链接成 Link 块`() {
+        // 2026-12-12（独立复审 R7-13）：附件块只给论坛主机上的地址。原来只要有文件后缀就是附件块、不看主机——
+        // 外站的 .zip / .apk 链接画成「附件」，一点就交给系统下载器（不显示地址、不确认）。原来这条测试拿外站地址
+        // （f.example）当附件的样本，把旧毛病钉成了期望
+        val html = "<a href=\"https://bbs.sdgun.com.cn/data/attachment/forum/kit.zip\">套件下载</a>" +
+            "<a href=\"https://bbs.sdgun.com.cn/forum.php?mod=viewthread&tid=1\">站内帖</a>" +
+            "<a href=\"https://f.example/files/kit.zip\">外站的套件</a>"
         val blocks = io.github.deserthouse.sdgun.feature.thread.parseContentBlocks(2L, html)
         val att = blocks.filterIsInstance<io.github.deserthouse.sdgun.feature.thread.ContentBlock.Attachment>()
         val lnk = blocks.filterIsInstance<io.github.deserthouse.sdgun.feature.thread.ContentBlock.Link>()
         org.junit.Assert.assertEquals(1, att.size)
         org.junit.Assert.assertEquals("套件下载", att[0].name)
-        org.junit.Assert.assertEquals("https://f.example/files/kit.zip", att[0].url)
-        // R1/S04 契约：论坛内链保留 Link 块（openLink 分流：域内壳内浏览，不丢目标）
-        org.junit.Assert.assertEquals(1, lnk.size)
-        org.junit.Assert.assertEquals("站内帖", lnk[0].text)
+        org.junit.Assert.assertEquals("https://bbs.sdgun.com.cn/data/attachment/forum/kit.zip", att[0].url)
+        // R1/S04 契约：论坛内链保留 Link 块（openLink 分流：域内壳内浏览，不丢目标）；外站的文件链接按外链走
+        org.junit.Assert.assertEquals(1, lnk.count { it.text == "站内帖" })
+        org.junit.Assert.assertEquals(1, lnk.count { it.text == "外站的套件" && it.url == "https://f.example/files/kit.zip" })
     }
 
     @org.junit.Test
