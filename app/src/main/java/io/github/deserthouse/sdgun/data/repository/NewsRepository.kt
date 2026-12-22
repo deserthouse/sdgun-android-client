@@ -65,12 +65,28 @@ fun ChannelPage.failureLabel(): String = when (this) {
 }
 
 /**
+ * 信息流接口的两个版本（批 4，2026-12-13 游客实测，审查报告 §二十五.1）：分类 1 ~ 7 只在 v2 里（v3 对它们回 0 条），
+ * 今日热议 106、本周最热 79 只在 v3 里（v2 回 0 条）。条目的键两边一样，v3 多几个，[NewsRepository.parseItem] 不用改。
+ */
+enum class FeedApi(val endpoint: String, val cats: Set<Int>) {
+    V2(NewsRepository.ENDPOINT, emptySet()),
+    V3(NewsRepository.ENDPOINT_V3, setOf(106, 79));
+
+    companion object {
+        /** v3 的那两路；其余一律 v2 */
+        fun forCat(catId: Int): FeedApi = entries.firstOrNull { catId in it.cats } ?: V2
+    }
+}
+
+/**
  * mag1 资讯流只读客户端（游客面，无凭据；legal_boundary 10-09 定性 + 10-15 复测可用）。
  * 分页：p= 递增；该端点不返回 total_page——以返回空列表为终点（每页条数固定拉 20）。
  */
 object NewsRepository {
 
     const val ENDPOINT = "https://mag1.sdgun.net/mag/info/v2/channel/infoListByCatId"
+    /** v3 的信息流接口：哪几路走它见 [FeedApi] */
+    const val ENDPOINT_V3 = "https://mag1.sdgun.net/mag/info/v3/info/infoListByCatId"
     const val PAGE_STEP = 20
     const val MAX_PAGES_PER_REQUEST = 2
 
@@ -88,9 +104,12 @@ object NewsRepository {
         synchronized(cache) { cache[catId] = System.currentTimeMillis() to list }
     }
 
+    /** 这一路信息流走哪个版本的接口（批 4：106、79 是 v3，其余 v2） */
+    fun endpoint(catId: Int): String = FeedApi.forCat(catId).endpoint
+
     fun pageUrls(catId: Int, startPage: Int, pageCount: Int): List<String> =
         (startPage until startPage + pageCount.coerceIn(1, MAX_PAGES_PER_REQUEST))
-            .map { "$ENDPOINT?cat_id=$catId&step=$PAGE_STEP&p=$it" }
+            .map { "${endpoint(catId)}?cat_id=$catId&step=$PAGE_STEP&p=$it" }
 
     /**
      * AV-02：网络必须在 IO 线程（主线程联网抛 NetworkOnMainThreadException，

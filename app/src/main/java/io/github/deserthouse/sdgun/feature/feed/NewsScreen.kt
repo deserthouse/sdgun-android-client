@@ -228,11 +228,13 @@ fun NewsScreen(
 
 @Composable
 private fun NewsCard(item: NewsItem, enabled: Boolean = true, onClick: () -> Unit) {
+    // 批 4R-b（审查报告 §二十七 F10）：没有可去的目标（target == null）的卡不是可点的——此前 enabled 传进来没用上，
+    // 卡照旧有涟漪和点击语义，点了什么都不发生。来源、时间照旧写在卡上
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(Modifier.padding(12.dp)) {
             Column(Modifier.weight(1f)) {

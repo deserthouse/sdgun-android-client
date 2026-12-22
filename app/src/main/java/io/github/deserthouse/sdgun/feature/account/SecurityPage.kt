@@ -1,17 +1,22 @@
 package io.github.deserthouse.sdgun.feature.account
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,6 +78,25 @@ data class PrivacySettings(
             HOME_EACHOTHER -> "仅互相关注的人"
             else -> null
         }
+
+        /** 范围从宽到窄：所有人（含没设置过）> 仅互相关注 > 仅我关注 > 仅粉丝 > 仅自己 */
+        private fun breadth(level: Int): Int = when (level) {
+            HOME_ALL, HOME_UNSET -> 5
+            HOME_EACHOTHER -> 4
+            HOME_ATTENTION -> 3
+            HOME_FANS -> 2
+            HOME_SELF -> 1
+            else -> 0
+        }
+
+        /**
+         * 批 4R-b（审查报告 §二十七 F01）：主页可见范围从 [from] 改成 [to] 是不是变大了——变大的那一下在面板里
+         * 写明目标、按钮上带目标（扩大范围要确认）。当前值认不出就不说（那一行本来不能改）。
+         */
+        fun widens(from: Int?, to: Int): Boolean = from != null && breadth(to) > breadth(from)
+
+        /** 单选面板里的档位，照官方 PrivacySettingActivity 的先后 */
+        val LEVELS = listOf(HOME_ALL, HOME_SELF, HOME_FANS, HOME_ATTENTION, HOME_EACHOTHER)
     }
 }
 
@@ -108,13 +132,24 @@ class PrivacyOwner(
     var pendingOn by mutableStateOf(false)
         private set
 
+    /** 第三项（主页谁能看）正在提交去的那一档；不是第三项在提交时没有意义 */
+    var pendingLevel by mutableStateOf<Int?>(null)
+        private set
+
     /** 上一件没成的事的说明；null = 没有 */
     var error by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * 回读也没读到的那几项（批 4R-b，F01）：结果未知之后想再读一次当前设置、没读到——这一项的当前值不可信了，
+     * 页面标成「当前范围待核对」、不能改，旁边给「重新读取」；重新读到才解除。不拿旧值推断成功。
+     */
+    var staleTypes by mutableStateOf<Set<Int>>(emptySet())
+        private set
+
     private var loadJob: Job? = null
 
-    /** 页面刚打开、或者点了重试 */
+    /** 页面刚打开、或者点了重试 / 重新读取 */
     fun load() {
         loadJob?.cancel()
         loading = true
@@ -124,6 +159,7 @@ class PrivacyOwner(
             if (s != null) {
                 settings = s
                 loadFailed = false
+                staleTypes = emptySet()
             } else {
                 loadFailed = true
             }
@@ -133,37 +169,58 @@ class PrivacyOwner(
 
     /** 点了第 [type] 项的开关，要去 [turnOn]。同一时间只提交一项：在提交时再点，什么都不做。 */
     fun toggle(type: Int, turnOn: Boolean) {
+        // 官方发的是分级（jadx PrivacySettingActivity：1 所有人 / 2 仅自己 …）。「不可见」按仅自己可见发
+        val target = when (type) {
+            1, 2 -> if (turnOn) 1 else -1
+            else -> if (turnOn) PrivacySettings.HOME_ALL else PrivacySettings.HOME_SELF
+        }
+        commit(type, target)
+    }
+
+    /**
+     * 批 4R-b（审查报告 §二十七 F01）：主页谁能看，直接去 [level] 这一档（官方的五档）——
+     * 此前只有一个开关，从「仅粉丝」到「仅自己」得先打开成「所有人」、写成功、再关成「仅自己」。同一时间只提交一项。
+     */
+    fun setHomeLevel(level: Int) = commit(3, level)
+
+    private fun commit(type: Int, target: Int) {
         if (pendingType != null) return
         pendingType = type
-        pendingOn = turnOn
+        when (type) {
+            1, 2 -> pendingOn = target == 1
+            else -> { pendingOn = target == PrivacySettings.HOME_ALL; pendingLevel = target }
+        }
         error = null
         scope.launch {
             val result = when (type) {
-                1 -> setPrivacy(1, if (turnOn) 1 else -1)
-                2 -> setPrivacy(2, if (turnOn) 1 else -1)
-                // 官方发的是分级（jadx PrivacySettingActivity：1 所有人 / 2 仅自己 …）。「不可见」按仅自己可见发
-                else -> setHomeVisible(if (turnOn) PrivacySettings.HOME_ALL else PrivacySettings.HOME_SELF)
+                1 -> setPrivacy(1, target)
+                2 -> setPrivacy(2, target)
+                else -> setHomeVisible(target)
             }
             when (result) {
                 is MutationResult.Confirmed -> settings = (settings ?: PrivacySettings(null, null, null)).let {
                     when (type) {
-                        1 -> it.copy(hideActive = turnOn)
-                        2 -> it.copy(hideDistance = turnOn)
-                        else -> it.copy(
-                            homePrivacy = if (turnOn) PrivacySettings.HOME_ALL else PrivacySettings.HOME_SELF,
-                        )
+                        1 -> it.copy(hideActive = target == 1)
+                        2 -> it.copy(hideDistance = target == 1)
+                        else -> it.copy(homePrivacy = target)
                     }
                 }
                 is MutationResult.Rejected -> error = result.msg.ifBlank { "设置没有成功" }
                 MutationResult.OutcomeUnknown -> {
-                    // 站方没有明确答复：再读一次，开关显示现在的真实位置
+                    // 站方没有明确答复：再读一次，开关显示现在的真实位置；没读到就标成待核对，不拿旧值当现在的
                     val s = loadSettings()
-                    if (s != null) settings = s
-                    error = "这次设置站方没有明确答复，请看开关现在的位置" +
-                        if (s == null) "（重进页面可以再核对）" else ""
+                    if (s != null) {
+                        settings = s
+                        staleTypes = staleTypes - type
+                    } else {
+                        staleTypes = staleTypes + type
+                    }
+                    error = "这次设置站方没有明确答复，请看现在的位置" +
+                        if (s == null) "（没能重新读到当前设置，这一项先不能改）" else ""
                 }
             }
             pendingType = null
+            pendingLevel = null
         }
     }
 }
@@ -282,35 +339,45 @@ fun SecurityPage(
 
             SecurityRow(
                 title = "隐藏在线状态",
-                subtitle = describe("开启后其他用户看不到你的在线时间", cur?.hideActive),
+                subtitle = if (1 in owner.staleTypes) "当前状态待核对——上一次设置没有明确答复，也没能重新读到" else
+                    describe("开启后其他用户看不到你的在线时间", cur?.hideActive),
                 shown = if (owner.pendingType == 1) owner.pendingOn else cur?.hideActive,
-                enabled = idle && cur?.hideActive != null,
+                enabled = idle && cur?.hideActive != null && 1 !in owner.staleTypes,
                 onToggle = { owner.toggle(1, it) },
             )
             SecurityRow(
                 title = "隐藏距离",
-                subtitle = describe("开启后不向他人展示你的位置距离", cur?.hideDistance),
+                subtitle = if (2 in owner.staleTypes) "当前状态待核对——上一次设置没有明确答复，也没能重新读到" else
+                    describe("开启后不向他人展示你的位置距离", cur?.hideDistance),
                 shown = if (owner.pendingType == 2) owner.pendingOn else cur?.hideDistance,
-                enabled = idle && cur?.hideDistance != null,
+                enabled = idle && cur?.hideDistance != null && 2 !in owner.staleTypes,
                 onToggle = { owner.toggle(2, it) },
             )
-            // 主页：官方是五档单选，这里收成一个开关——「所有人可见」和其它几档之间切换；
-            // 现在是别的档（在官方 App 里设的）就在说明里写出来
-            SecurityRow(
-                title = "主页对外可见",
-                subtitle = describe(
-                    when (cur?.homeVisibleToAll) {
-                        // 没设置过也算所有人可见，说明里不用再解释
-                        true, null -> "打开后所有人都能访问你的主页；关掉后只有你自己能看"
-                        else -> "现在是「${PrivacySettings.levelText(cur?.homePrivacy) ?: "别的档"}」可见。" +
-                            "打开 = 改成所有人可见；关掉 = 只有自己能看（要设成别的档请用官方 App）"
-                    },
-                    cur?.homeVisibleToAll,
-                ),
-                shown = if (owner.pendingType == 3) owner.pendingOn else cur?.homeVisibleToAll,
-                enabled = idle && cur?.homeVisibleToAll != null,
-                onToggle = { owner.toggle(3, it) },
+            // 主页：官方是五档单选。批 4R-b（审查报告 §二十七 F01）：此前收成一个开关，从「仅粉丝」到「仅自己」
+            // 得先打开成「所有人」、写成功、再关成「仅自己」。现在一行显示当前是哪一档，点开单选面板，点保存才提交
+            HomeVisibilityRow(
+                current = cur?.homePrivacy,
+                pending = if (owner.pendingType == 3) owner.pendingLevel else null,
+                stale = 3 in owner.staleTypes,
+                enabled = idle && cur?.homePrivacy != null && PrivacySettings.levelText(cur.homePrivacy) != null,
+                onPick = { owner.setHomeLevel(it) },
+                onReread = { owner.load() },
             )
+            if (owner.staleTypes.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "有哪一项标成了「待核对」，说明上一次设置站方没有明确答复、也没能重新读到当前的值。" +
+                            "核对之前那一项不能改。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { owner.load() }, enabled = !owner.loading) { Text("重新读取") }
+                }
+            }
             owner.error?.let {
                 Text(
                     it,
@@ -325,6 +392,99 @@ fun SecurityPage(
                 modifier = Modifier.padding(top = 16.dp),
             )
         }
+    }
+}
+
+/**
+ * 「谁能看我的主页」一行（批 4R-b，F01）：左边写当前是哪一档，点开单选面板；面板里点保存才提交。
+ * 扩大范围的那一下，面板里写明「范围比现在大」、按钮上带目标。[stale] = 回读也失败了，当前值不可信：不能改，只能重新读取。
+ */
+@Composable
+private fun HomeVisibilityRow(
+    current: Int?,
+    pending: Int?,
+    stale: Boolean,
+    enabled: Boolean,
+    onPick: (Int) -> Unit,
+    onReread: () -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf<Int?>(null) }
+    val shown = pending ?: current
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .then(if (enabled) Modifier.clickable { picked = current; open = true } else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("谁能看我的主页", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                when {
+                    stale -> "当前范围待核对——上一次设置没有明确答复，也没能重新读到"
+                    shown == null -> "（没能读到这一项的当前状态）"
+                    else -> PrivacySettings.levelText(shown) ?: "别的档"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        when {
+            stale -> TextButton(onClick = onReread) { Text("重新读取") }
+            enabled -> Text(
+                if (pending != null) "保存中…" else "更改 ›",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+    if (open) {
+        val target = picked
+        val widening = current != null && target != null && target != current && PrivacySettings.widens(current, target)
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("谁能看我的主页") },
+            text = {
+                Column {
+                    PrivacySettings.LEVELS.forEach { level ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { picked = level }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = target == level, onClick = { picked = level })
+                            Spacer(Modifier.width(8.dp))
+                            Text(PrivacySettings.levelText(level) ?: "")
+                        }
+                    }
+                    if (widening) {
+                        Text(
+                            "范围比现在大：改成之后，能看到你主页的人会变多。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = target != null && target != current,
+                    onClick = {
+                        open = false
+                        if (target != null) onPick(target)
+                    },
+                ) {
+                    Text(
+                        if (widening) "改成「${PrivacySettings.levelText(target)}」" else "保存",
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { open = false }) { Text("取消") }
+            },
+        )
     }
 }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import io.github.deserthouse.sdgun.core.network.SdApi
 import io.github.deserthouse.sdgun.data.repository.AppPrefs
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,10 +19,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +70,9 @@ fun LoginScreen(
      *  齿轮/返回被 TabShell 顶栏盖死（av11 视觉实证，U1/R4 起游客设置入口不可达）；
      *  内嵌时设置齿轮移入表单头行 */
     embedded: Boolean = false,
+    /** 批 4R-c（用户 2026-12-21 定）：游客的「我的」页给「最近浏览」的入口——记录一直在存，此前入口只在登录之后才有。
+     *  「我的」页内嵌时传；独立登录页不传 = 不显示 */
+    onOpenLocalHistory: (() -> Unit)? = null,
 ) {
     var account by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -271,6 +277,32 @@ fun LoginScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (onOpenLocalHistory != null) {
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable(onClick = onOpenLocalHistory)
+                        .padding(vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("最近浏览", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "只记在这台设备上的帖子",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "打开最近浏览",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Spacer(Modifier.height(20.dp))
         }
     }

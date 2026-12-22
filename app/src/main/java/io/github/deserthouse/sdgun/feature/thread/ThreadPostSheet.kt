@@ -600,6 +600,24 @@ class UploadQueueOwner(
     }
 }
 
+/** 选图入口怎么开：null = 没有名额，不开 */
+sealed interface ImagePickPlan {
+    /** 单选（走单选契约） */
+    data object Single : ImagePickPlan
+
+    /** 多选，最多 [max] 张 */
+    data class Many(val max: Int) : ImagePickPlan
+}
+
+/** 还剩 free 个名额时怎么开选图（批 4 收尾，审查报告 §二十七 F05） */
+internal fun imagePickPlan(free: Int): ImagePickPlan? = when {
+    // 只剩一个名额：走单选——系统相册多选契约（PickMultipleVisualMedia）要求「最多几张」大于 1，传 1 在 createIntent 里
+    // 抛 IllegalArgumentException（2026-12-14 Codex 审查的 picker.log：已选 8 张再点「选图」必崩）
+    free <= 0 -> null
+    free == 1 -> ImagePickPlan.Single
+    else -> ImagePickPlan.Many(free)
+}
+
 /**
  * 发帖底部表单。提交链路：validate → onSubmit(form)（调用方接 MutationRunner）。
  * A-12：正文里可以插表情代码（预览时显示成图），可以选图、选视频；预览按发出去的样子渲染。
@@ -778,7 +796,8 @@ fun ThreadPostSheet(
                     }
                 }
             }
-            pendingMentions.forEach { (_, name) ->
+            // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
+            PostContent.liveMentions(content.text, pendingMentions).forEach { (_, name) ->
                 Text(
                     "@$name",
                     style = MaterialTheme.typography.labelSmall,

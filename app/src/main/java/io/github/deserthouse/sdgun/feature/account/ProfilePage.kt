@@ -161,7 +161,7 @@ fun ProfilePage(
                         )
                     }
                     ListItem(
-                        headlineContent = { Text("帖子历史") },
+                        headlineContent = { Text("最近浏览") },   // 批 4R-c：与游客的入口、这一页的标题同一个名字（原「帖子历史」）
                         modifier = Modifier.fillMaxWidth()
                             .clickable(onClick = onOpenLocalHistory),
                     )

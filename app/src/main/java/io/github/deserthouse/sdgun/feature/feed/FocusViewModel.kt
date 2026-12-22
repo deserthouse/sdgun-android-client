@@ -39,7 +39,7 @@ class FocusViewModel(
         val firstPageGen: Int = 0,
     )
 
-    /** 每频道独立状态（频道数量固定 5，Map 开销可忽略） */
+    /** 每频道独立状态（九路信息流，批 4 起；Map 开销可忽略） */
     private val channelStates = FocusChannel.entries.associateWith {
         MutableStateFlow<UiState<List<NewsItem>>>(UiState.InitialLoading)
     }

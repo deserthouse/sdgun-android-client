@@ -66,3 +66,11 @@ object MutationRunner {
         if (st == MutationState.Draft) render(st)
     }
 }
+
+/**
+ * 批 4R-b（审查报告 §二十七 F02）：重新打开编辑面板时，要不要把这一项的写状态赋回 Draft。
+ * 在途（Submitting）不赋——面板关了再开，同一次提交还在路上，赋回 Draft 等于放行第二次提交；
+ * 结果未知（OutcomeUnknown）也不赋（WP4-A/S09：先核对才能重发）。其余照旧复位（旧目标的失败态不串）。
+ */
+fun reopenResetsToDraft(state: MutationState): Boolean =
+    state !is MutationState.Submitting && state !is MutationState.OutcomeUnknown

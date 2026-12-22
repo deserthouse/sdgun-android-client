@@ -12,6 +12,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.data.repository.ProfileRepository
 
+/** 消息页的会话列表（批 4 收尾，审查报告 §二十七 F06）：页面凭 null 画错误面，凭空列表画「暂无消息」 */
+internal fun messageGroupsFor(
+    state: io.github.deserthouse.sdgun.core.model.UiState<List<ProfileRepository.MessageGroup>>,
+): List<ProfileRepository.MessageGroup>? =
+    when (state) {
+        is io.github.deserthouse.sdgun.core.model.UiState.Data<*> ->
+            @Suppress("UNCHECKED_CAST") (state.value as? List<ProfileRepository.MessageGroup>) ?: emptyList()
+        is io.github.deserthouse.sdgun.core.model.UiState.Empty -> emptyList()
+        // 失败 / 要登录 / 还在加载：null——页面凭它画错误面（A28-06）。此前一律给空列表，加载失败被画成「暂无消息」
+        else -> null
+    }
+
 /** 消息中心（G3 + U3-b）：组列表→会话详情入口 + 通知中心入口。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
@@ -46,8 +48,11 @@ fun AboutPage(
         },
         containerColor = MaterialTheme.colorScheme.surface,
     ) { padding ->
+        // 批 4R-b（审查报告 §二十七 F10）：页面要能滚——此前是一个不滚动的 Column，小屏 / 大字号下最后两段看不到
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("SDGun 客户端", style = MaterialTheme.typography.headlineSmall)

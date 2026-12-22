@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.core.model.UiState
+import io.github.deserthouse.sdgun.core.model.WriteUi
+import io.github.deserthouse.sdgun.core.model.WriteUiPhase
 import io.github.deserthouse.sdgun.data.repository.ProfileRepository
 
 /**
@@ -113,6 +115,36 @@ const val COLLECT_EMPTY_TEXT = "暂无收藏"
  */
 fun collectFirstPageState(rows: List<CollectItem>): UiState<CollectPageData> =
     if (rows.isEmpty()) UiState.Empty(COLLECT_EMPTY_TEXT) else UiState.Data(CollectPageData(rows))
+
+/**
+ * 批 4R-b（审查报告 §二十七 F08）：收藏列表尾部的几个判法。此前「加载更多」是 LazyColumn 的同级兄弟——
+ * 列表占满高度时它分不到地方；下一页失败送了 Stale、容器没有这一支（整页空白）；移掉最后一项得到的是一份空的 Data；
+ * 「待核对」的行被当成移除中，按钮一直是「…」。纯函数，JVM 可测。
+ */
+object CollectTail {
+    enum class After { LOAD_MORE, EMPTY, KEEP }
+
+    /** 移除一行之后列表怎么办：屏上一行不剩、还有下一页 → 去取下一页；一行不剩、也没有下一页 → 回到统一的空态；还有行 → 不动 */
+    fun afterRemove(rowsLeft: Int, hasMore: Boolean): After = when {
+        rowsLeft > 0 -> After.KEEP
+        hasMore -> After.LOAD_MORE
+        else -> After.EMPTY
+    }
+
+    /** 行上那个按钮的字：待核对不再是「…」 */
+    fun rowLabel(ui: WriteUi?): String = when (ui?.phase) {
+        WriteUiPhase.Pending -> "…"
+        WriteUiPhase.Verify -> "待核对"
+        else -> "取消收藏"
+    }
+
+    /** 行上那个按钮能不能点：只有提交中不能点；待核对的能点——点了重新打开核对 */
+    fun busy(ui: WriteUi?): Boolean = ui?.phase == WriteUiPhase.Pending
+
+    /** 这一行没取消成的原因（站方明确拒绝）；没有 = null */
+    fun rowError(ui: WriteUi?): String? =
+        if (ui?.phase == WriteUiPhase.Failed) ui.reason ?: "没有取消成" else null
+}
 
 /** A-3（AD03）：本人粉丝 / 关注列表的路由——必须带上当前登录身份的用户编号（不带的话列表页拿到 0 去请求，直接报错）。纯函数，JVM 可测。 */
 fun selfPeopleRoute(kind: PeopleKind, uid: Long): String = "profile/people/${kind.name}?uid=$uid"
@@ -206,6 +238,13 @@ fun <T> PeopleScaffold(
                     listContent(state.value as T)
                 }
 
+                // 批 4R-b（F08）：带着旧行的失败（下一页没取到）——旧行照旧列出来，尾部给重试。
+                // 此前落到最后的 else，整页空白
+                is UiState.Stale<*> -> {
+                    @Suppress("UNCHECKED_CAST")
+                    listContent(state.stale as T)
+                }
+
                 else -> {}
             }
         }
@@ -244,14 +283,26 @@ fun PeopleListBody(
     }
 }
 
-/** 收藏列表体：tid>0 才可跳帖（合成夹具 tid=0 禁点击）；Q2：recordId 非空行可取消收藏 */
+/**
+ * 收藏列表体：tid>0 才可跳帖（合成夹具 tid=0 禁点击）；Q2：recordId 非空行可取消收藏。
+ * 批 4R-b（F08）：「加载更多 / 下一页失败的重试」放进同一个 LazyColumn 的尾项；行上写明没取消成的原因，
+ * 「待核对」的行能点（点了重新打开核对）。
+ */
 @Composable
 fun CollectListBody(
     data: CollectPageData,
     onOpenThread: (Long) -> Unit,
     onOpenUrl: ((String) -> Unit)? = null,
     onRemove: ((CollectItem) -> Unit)? = null,
-    removingIds: Set<String> = emptySet(),
+    /** 每一行的取消收藏到了哪一步（按记录编号） */
+    removeUi: Map<String, WriteUi> = emptyMap(),
+    /** 点「待核对」：重新打开核对 */
+    onVerify: ((CollectItem) -> Unit)? = null,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    /** 下一页没取到时的说明；null = 没有失败 */
+    appendError: String? = null,
+    onLoadMore: () -> Unit = {},
 ) {
     // 2026-12-10（R7-01）：真实行的 tid 一律是 0，key 不能再取「tid_标题」——两篇同标题的收藏同时上屏即崩。
     // 有记录编号的用编号，没有的（合成行）用标题，再经 ListKeys 去重（列表的内容作用域不是组合作用域，key 在外面算好）
@@ -264,6 +315,7 @@ fun CollectListBody(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(data.items, key = { i, _ -> keys[i] }) { _, c ->
+            val ui = removeUi[c.recordId]
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = c.tid > 0 || c.link != null,
@@ -284,15 +336,42 @@ fun CollectListBody(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        // 没取消成的原因写在这一行底下（此前只留在调用方的状态里，行上看不到）
+                        if (c.recordId.isNotBlank()) CollectTail.rowError(ui)?.let { reason ->
+                            Text(
+                                "没取消成：$reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                     // Q2：取消收藏（jadx OperationHelper.collectDelete GET id）——
-                    // 删除是破坏性动作，走确认对话框（调用方管理），行内只在途/可用两态
+                    // 删除是破坏性动作，走确认对话框（调用方管理），行内：提交中「…」/ 待核对「待核对」（能点）/ 其余「取消收藏」
                     if (c.recordId.isNotBlank() && onRemove != null) {
-                        val removing = c.recordId in removingIds
+                        val verify = ui?.phase == WriteUiPhase.Verify
                         TextButton(
-                            onClick = { onRemove(c) },
-                            enabled = !removing,
-                        ) { Text(if (removing) "…" else "取消收藏", style = MaterialTheme.typography.labelSmall) }
+                            onClick = { if (verify) onVerify?.invoke(c) else onRemove(c) },
+                            enabled = !CollectTail.busy(ui),
+                        ) { Text(CollectTail.rowLabel(ui), style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+        }
+        // 尾项：加载更多 / 下一页失败的重试。跟行在同一个 LazyColumn 里，列表再长也分得到地方
+        if (hasMore || appendError != null) {
+            item(key = "collect_tail") {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (appendError != null) {
+                        Text(
+                            appendError,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (hasMore) {
+                        TextButton(onClick = onLoadMore, enabled = !loadingMore) {
+                            Text(if (loadingMore) "加载中…" else if (appendError != null) "重试" else "加载更多")
+                        }
                     }
                 }
             }
@@ -383,106 +462,135 @@ fun UserProfilePage(
 
                 is UiState.Data<*> -> {
                     val u = st.value as ProfileRepository.UserProfile
-                    Column(Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // A0-7：用户页头像用真图（此前只有首字母圆标）
-                            io.github.deserthouse.sdgun.core.image.UserAvatar(
-                                url = u.head, name = u.name, sizeDp = 56.dp, uid = u.userId,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(u.name, style = MaterialTheme.typography.headlineSmall)
+                    // 批 4R-b（审查报告 §二十七 F10）：头部、关系入口、帖子和尾部提示进同一个 LazyColumn——
+                    // 此前是一个不滚动的 Column、帖子逐条画：签名长、帖子多时看不到最后一条，帖子取失败也没有重试
+                    var threadRows by remember(u.userId) {
+                        mutableStateOf<List<ProfileRepository.UserThreadRow>?>(null)
+                    }
+                    var threadsLoading by remember(u.userId) { mutableStateOf(true) }
+                    var threadsRetry by remember(u.userId) { mutableStateOf(0) }
+                    LaunchedEffect(u.userId, threadsRetry, syntheticThreads) {
+                        threadsLoading = true
+                        val tok = apiToken
+                        threadRows = if (syntheticThreads != null) {
+                            syntheticThreads
+                        } else {
+                            val r = ProfileRepository.fetchUserThreads(tok, u.userId, 1)
+                            when (r) {
+                                is ProfileRepository.PrivateResult.Ok -> r.value
+                                else -> null
+                            }
+                        }
+                        threadsLoading = false
+                    }
+                    val rowsNow = threadRows
+                    val threadKeys = remember(rowsNow) {
+                        io.github.deserthouse.sdgun.core.designsystem.ListKeys.of(rowsNow.orEmpty()) { it.tid.toString() }
+                    }
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item(key = "head") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // A0-7：用户页头像用真图（此前只有首字母圆标）
+                                io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                    url = u.head, name = u.name, sizeDp = 56.dp, uid = u.userId,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(u.name, style = MaterialTheme.typography.headlineSmall)
+                            }
                         }
                         // A0-7：计数行
-                        counts?.let { c ->
-                            Text(
-                                listOfNotNull(
-                                    c.threads?.let { "帖 $it" },
-                                    c.fans?.let { "粉丝 $it" },
-                                    c.following?.let { "关注 $it" },
-                                ).joinToString(" · "),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        item(key = "counts") {
+                            counts?.let { c ->
+                                Text(
+                                    listOfNotNull(
+                                        c.threads?.let { "帖 $it" },
+                                        c.fans?.let { "粉丝 $it" },
+                                        c.following?.let { "关注 $it" },
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         // Q2：关注 toggle（S03 同款相位纪律：Pending 禁点；Failed 显错不翻状态；
                         // Unknown→Verify 由调用方核对对话框把关后重发）
-                        if (following != null && onFollowToggle != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Button(
-                                    onClick = onFollowToggle,
-                                    enabled = followState.phase !=
-                                        io.github.deserthouse.sdgun.core.model.WriteUiPhase.Pending,
-                                ) {
-                                    Text(
-                                        when (followState.phase) {
-                                            io.github.deserthouse.sdgun.core.model.WriteUiPhase.Pending -> "…"
-                                            else -> if (following) "取消关注" else "关注"
-                                        },
-                                    )
-                                }
-                                followState.reason?.let {
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                    )
+                        item(key = "follow") {
+                            if (following != null && onFollowToggle != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Button(
+                                        onClick = onFollowToggle,
+                                        enabled = followState.phase != WriteUiPhase.Pending,
+                                    ) {
+                                        Text(
+                                            when (followState.phase) {
+                                                WriteUiPhase.Pending -> "…"
+                                                else -> if (following) "取消关注" else "关注"
+                                            },
+                                        )
+                                    }
+                                    followState.reason?.let {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            it,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                 }
                             }
                         }
-                        u.groupName?.let { Text("用户组：$it", style = MaterialTheme.typography.bodyMedium) }
-                        u.score?.let { Text("积分：$it", style = MaterialTheme.typography.bodyMedium) }
-                        u.sign?.let { Text("签名：$it", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                        // X2/A1104-F18：用户帖子列表（userForumOrShowPage，owner 加载）
-                        val ctx2 = androidx.compose.runtime.rememberCoroutineScope()
-                        var threadRows by remember(u.userId) {
-                            mutableStateOf<List<ProfileRepository.UserThreadRow>?>(null)
-                        }
-                        var threadsLoading by remember(u.userId) { mutableStateOf(true) }
-                        var threadsRetry by remember(u.userId) { mutableStateOf(0) }
-                        androidx.compose.runtime.LaunchedEffect(u.userId, threadsRetry, syntheticThreads) {
-                            threadsLoading = true
-                            val t = io.github.deserthouse.sdgun.core.session.SessionManager.store
-                            val tok = apiToken
-                            threadRows = if (syntheticThreads != null) {
-                                syntheticThreads
-                            } else {
-                                val r = ProfileRepository.fetchUserThreads(tok, u.userId, 1)
-                                when (r) {
-                                    is ProfileRepository.PrivateResult.Ok -> r.value
-                                    else -> null
-                                }
+                        item(key = "meta") {
+                            u.groupName?.let { Text("用户组：$it", style = MaterialTheme.typography.bodyMedium) }
+                            u.score?.let { Text("积分：$it", style = MaterialTheme.typography.bodyMedium) }
+                            u.sign?.let {
+                                Text(
+                                    "签名：$it", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            threadsLoading = false
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         }
                         // A3/A1104-F13：粉丝/关注入口行
-                        if (onOpenPeople != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                TextButton(onClick = { onOpenPeople?.invoke(
-                                    io.github.deserthouse.sdgun.feature.profile.PeopleKind.FANS) }) {
-                                    Text("粉丝")
-                                }
-                                TextButton(onClick = { onOpenPeople?.invoke(
-                                    io.github.deserthouse.sdgun.feature.profile.PeopleKind.FOLLOWING) }) {
-                                    Text("关注")
+                        item(key = "people") {
+                            if (onOpenPeople != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    TextButton(onClick = { onOpenPeople.invoke(
+                                        PeopleKind.FANS) }) {
+                                        Text("粉丝")
+                                    }
+                                    TextButton(onClick = { onOpenPeople.invoke(
+                                        PeopleKind.FOLLOWING) }) {
+                                        Text("关注")
+                                    }
                                 }
                             }
                         }
-                        Text("TA 的帖子", style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(top = 8.dp))
-                        if (threadsLoading) {
-                            Text("加载中…", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else when (val rows = threadRows) {
-                            null -> Text("加载失败", style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error)
-                            else -> if (rows.isEmpty()) {
+                        item(key = "threads_title") {
+                            Text("TA 的帖子", style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(top = 8.dp))
+                        }
+                        // X2/A1104-F18：用户帖子列表（userForumOrShowPage，owner 加载）
+                        when {
+                            threadsLoading -> item(key = "threads_loading") {
+                                Text("加载中…", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            rowsNow == null -> item(key = "threads_failed") {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("帖子加载失败", style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error)
+                                    TextButton(onClick = { threadsRetry++ }) { Text("重试") }
+                                }
+                            }
+                            rowsNow.isEmpty() -> item(key = "threads_empty") {
                                 Text("暂无帖子", style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            } else rows.forEach { row ->
+                            }
+                            else -> itemsIndexed(rowsNow, key = { i, row -> threadKeys[i] }) { _, row ->
                                 Text(
                                     row.title,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -517,7 +625,8 @@ fun LocalHistoryPage(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             TopAppBar(
-                title = { Text("帖子历史") },
+                // 批 4R-c：游客的入口叫「最近浏览」，这一页与登录后的那一行跟着改成同一个名字（原先叫「帖子历史」）
+                title = { Text("最近浏览") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -535,8 +644,8 @@ fun LocalHistoryPage(
                 verticalArrangement = Arrangement.Center,
             ) {
                 io.github.deserthouse.sdgun.core.designsystem.EmptyState(
-                    title = "暂无帖子历史",
-                    hint = "打开过的帖子会记录在这里（仅本机保存）",
+                    title = "还没有浏览记录",
+                    hint = "打开过的帖子会记录在这里（只记在这台设备上）",
                 )
             }
         } else {

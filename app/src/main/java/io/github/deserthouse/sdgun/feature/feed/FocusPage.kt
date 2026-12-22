@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,8 +64,10 @@ import io.github.deserthouse.sdgun.feature.thread.sampleSize
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * 聚焦页（G2-A02）：频道条+内容流。
+ * 聚焦页（G2-A02）：页签 + 内容流。
  * UiState 八态全覆盖；切频道保留各自状态（频道状态由上层 Map 持有）。
+ * 批 4（2026-12-13，频道一比一对齐官方）：上面一行是一级页签（官方首页的四个，[tabs]）；带分类的页签在它下面再一行
+ * 分类页签（[channels] 里属于当前一级页签的那些），单列表的页签（今日热议、本周最热）没有第二行。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,6 +76,10 @@ fun FocusPage(
     channels: List<FocusChannel>,
     currentChannel: FocusChannel,
     onChannelSelect: (FocusChannel) -> Unit,
+    /** 一级页签、当前的一级页签、点它的回调。不给就只有 [currentChannel] 所在的那一个页签（预览 / 旧调用点） */
+    tabs: List<FocusTab> = listOf(currentChannel.tab),
+    currentTab: FocusTab = currentChannel.tab,
+    onTabSelect: (FocusTab) -> Unit = {},
     onOpenTarget: (io.github.deserthouse.sdgun.data.repository.FeedTarget?) -> Unit,
     onRetry: () -> Unit,
     hasMore: Boolean,
@@ -96,6 +103,7 @@ fun FocusPage(
         FocusFeed(
             state = state, currentChannel = currentChannel, channels = channels,
             onChannelSelect = onChannelSelect, onOpenTarget = onOpenTarget, onRetry = onRetry,
+            tabs = tabs, currentTab = currentTab, onTabSelect = onTabSelect,
             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
             onOpenAuthor = onOpenAuthor,
             listState = listStates?.get(currentChannel),
@@ -112,6 +120,9 @@ private fun FocusFeed(
     currentChannel: FocusChannel,
     channels: List<FocusChannel>,
     onChannelSelect: (FocusChannel) -> Unit,
+    tabs: List<FocusTab>,
+    currentTab: FocusTab,
+    onTabSelect: (FocusTab) -> Unit,
     onOpenTarget: (io.github.deserthouse.sdgun.data.repository.FeedTarget?) -> Unit,
     onRetry: () -> Unit,
     hasMore: Boolean,
@@ -143,7 +154,18 @@ private fun FocusFeed(
         Column(Modifier.padding(padding).fillMaxSize()) {
             // R0-4（A31-S08）：inset 所有权归 TabShell（content 消费完整 padding）——
             // B0-1 的逐页 statusBarsPadding 属掩盖性修复，撤除防双倍留白
-            ChannelBar(channels, currentChannel, onChannelSelect)
+            // 批 4：一级页签（官方首页的四个）在上；带分类的页签在它下面再一行，单列表的页签没有第二行
+            val feeds = channels.filter { it.tab == currentChannel.tab }
+            ChannelBar(
+                labels = tabs.map { it.label }, selectedIdx = tabs.indexOf(currentTab),
+                emphasized = true, tag = "focus_tab", onSelect = { i -> tabs.getOrNull(i)?.let(onTabSelect) },
+            )
+            if (feeds.size > 1) {
+                ChannelBar(
+                    labels = feeds.map { it.label }, selectedIdx = feeds.indexOf(currentChannel),
+                    emphasized = false, tag = "focus_feed", onSelect = { i -> feeds.getOrNull(i)?.let(onChannelSelect) },
+                )
+            }
         when (val s = ui) {
             is UiState.InitialLoading -> io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
                 rows = 5, withMedia = true, modifier = Modifier.fillMaxSize())
@@ -434,18 +456,22 @@ private fun CardImage(url: String, modifier: Modifier, maxEdge: Int, description
 }
 
 /**
- * 频道条：五个页签（名字 + 选中的那个底下一条横线 + 一行细分割线，和搜索页的页签一个样子）。
- * 站点给这几个分类起的就是「页签名」，官方客户端也是当页签画的（`tests/va7/off_L0.png`：无余 / 今日新帖 /
- * 玩具交易 / 卫星 / 引导入门）。2026-12-09 之前这里是五个 FilterChip：名字是自己起的两个字，一排放得下；
- * 换成站点的名字之后一排放不下，第五个被屏幕边裁掉半个字（读 `av18_b1b_channel_names.png` 发现的）。
- * 没有直接用 M3 的 TabRow：它把五个页签平分屏宽，每个 82 dp，扣掉页签自己的留白放不下四个字的「今日新帖」。
- * 这里页签按名字的宽度排（五个合计约 374 dp，411 dp 的屏放得下）；放不下的时候（窄屏、大字号）这一行能左右滑。
+ * 页签行。批 4（2026-12-13）起两处用它：一级页签（官方首页的四个，[emphasized]）和它下面的分类页签
+ * （聚焦的五个、聚焦NERF 的两个）。
+ * 站点给这些分类起的就是「页签名」，官方客户端也是当页签画的（`tests/va7/off_L0.png`）。2026-12-09 之前这里是五个
+ * FilterChip：名字是自己起的两个字，一排放得下；换成站点的名字之后一排放不下，第五个被屏幕边裁掉半个字
+ * （读 `av18_b1b_channel_names.png` 发现的）。没有直接用 M3 的 TabRow：它把页签平分屏宽，扣掉页签自己的留白放不下四个字的
+ * 「今日新帖」。这里页签按名字的宽度排；放不下的时候（窄屏、大字号）这一行能左右滑，选中的页签自己滑进屏里。
+ * 两行挨着，靠 [emphasized] 分主次：一级页签字大一号、选中时加粗、线粗一点。
+ * 每个页签带一个 testTag（`<tag>_<序号>`，界面树里是 resource-id）：上机检查按它认「这一行里有几个页签」。
  */
 @Composable
 private fun ChannelBar(
-    channels: List<FocusChannel>,
-    current: FocusChannel,
-    onSelect: (FocusChannel) -> Unit,
+    labels: List<String>,
+    selectedIdx: Int,
+    emphasized: Boolean,
+    tag: String,
+    onSelect: (Int) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -454,8 +480,11 @@ private fun ChannelBar(
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp),
         ) {
-            channels.forEach { ch ->
-                ChannelTab(ch.label, selected = ch == current, onClick = { onSelect(ch) })
+            labels.forEachIndexed { i, label ->
+                ChannelTab(
+                    label, selected = i == selectedIdx, emphasized = emphasized,
+                    tag = "${tag}_$i", onClick = { onSelect(i) },
+                )
             }
         }
         HorizontalDivider(
@@ -467,10 +496,17 @@ private fun ChannelBar(
 }
 
 /**
- * 一个页签：名字左右各留 10 dp，高 47 dp（名字一行 + 上下各 12 dp + 3 dp 的线）；选中的那条线是主题色，没选中时透明。
+ * 一个页签：名字左右各留 10 dp；一级页签高 51 dp（名字一行 + 上下各 12 dp + 3 dp 的线），分类页签矮一些。
+ * 选中的那条线是主题色，没选中时透明。
  */
 @Composable
-private fun ChannelTab(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ChannelTab(
+    label: String,
+    selected: Boolean,
+    emphasized: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
     val bring = remember { BringIntoViewRequester() }
     LaunchedEffect(selected) {
         // 这一行要滑才看得全的时候，选中的页签自己滑进屏里（页签还没挂上的时候它会抛，忽略）
@@ -481,21 +517,23 @@ private fun ChannelTab(label: String, selected: Boolean, onClick: () -> Unit) {
         Modifier
             .width(IntrinsicSize.Max)
             .bringIntoViewRequester(bring)
+            .testTag(tag)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Box(Modifier.padding(horizontal = 10.dp, vertical = 12.dp)) {
+        Box(Modifier.padding(horizontal = 10.dp, vertical = if (emphasized) 12.dp else 8.dp)) {
             Text(
                 label,
                 color = if (selected) colors.onSurface else colors.onSurfaceVariant,
-                style = MaterialTheme.typography.labelLarge,
+                style = if (emphasized) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+                fontWeight = if (emphasized && selected) FontWeight.SemiBold else null,
                 maxLines = 1,
             )
         }
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(3.dp)
+                .height(if (emphasized) 3.dp else 2.dp)
                 .background(if (selected) colors.primary else Color.Transparent),
         )
     }

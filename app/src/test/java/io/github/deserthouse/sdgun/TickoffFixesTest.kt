@@ -5,6 +5,7 @@ import io.github.deserthouse.sdgun.data.repository.BoardListRepository
 import io.github.deserthouse.sdgun.data.repository.BoardRepository
 import io.github.deserthouse.sdgun.feature.community.BoardViewModel
 import io.github.deserthouse.sdgun.feature.feed.FocusChannel
+import io.github.deserthouse.sdgun.feature.feed.FocusTab
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,10 +29,15 @@ class TickoffFixesTest {
     // ── D1 ──
 
     @Test
-    fun `聚焦五个频道的名字是站点给这些分类起的页签名`() {
-        // 站点在官方客户端里的页签名（channelConfigById：频道 6 / 9 的 info_config）；上机由 av18 B1b 拿接口对屏上
-        assertEquals(listOf("无余", "今日新帖", "玩具交易", "卫星", "NERF讨论"), FocusChannel.entries.map { it.label })
-        assertEquals(listOf(1, 2, 3, 4, 5), FocusChannel.entries.map { it.catId })
+    fun `聚焦页分类的页签名是站点给这些分类起的`() {
+        // 站点在官方客户端里的页签名（channelConfigById：频道 6 / 9 的 cat_name）；上机由 av18 B1b 拿接口对屏上。
+        // 批 4（2026-12-13，频道一比一对齐官方）起：「聚焦」的第五个分类是引导入门，NERF讨论与 NERF交易归「聚焦NERF」——
+        // 整张结构在 ChannelAlignmentTest
+        assertEquals(
+            listOf("无余", "今日新帖", "玩具交易", "卫星", "引导入门"),
+            FocusChannel.entries.filter { it.tab == FocusTab.FOCUS }.map { it.label },
+        )
+        assertEquals(listOf(1, 2, 3, 4, 7), FocusChannel.entries.filter { it.tab == FocusTab.FOCUS }.map { it.catId })
         assertEquals(FocusChannel.NERF, FocusChannel.byCatId(5))
         assertEquals(FocusChannel.WUYU, FocusChannel.byCatId(999))
     }

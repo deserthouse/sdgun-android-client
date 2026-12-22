@@ -99,6 +99,16 @@ object PostContent {
         val kept = uids.filter { it > 0 }
         return if (kept.isEmpty()) "" else kept.joinToString(",", postfix = ",")
     }
+
+    /**
+     * 批 4R-b（审查报告 §二十七 F03）：正文里还留着的 @ 才算数。@ 选了人之后名单是另记的一份，用户把正文里的
+     * 「@名字」删掉了名单里还有他，发出去的 users 里也还有他。这里按正文过滤：正文里没有「@名字」的不进名单；
+     * 同一个人只算一次，先后照选的顺序。只认选过的（手敲的「@名字」不自动绑人）。
+     * 局限：只按「@+名字」这一串找，名字恰好是另一个名字开头的那种分不开。
+     */
+    fun liveMentions(text: String, mentions: List<Pair<Long, String>>): List<Pair<Long, String>> =
+        mentions.filter { (uid, name) -> uid > 0 && name.isNotBlank() && text.contains("@$name") }
+            .distinctBy { it.first }
 }
 
 /**

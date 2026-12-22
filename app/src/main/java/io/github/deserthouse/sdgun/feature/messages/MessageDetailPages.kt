@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -137,6 +138,17 @@ fun ConversationDetailPage(
     hasMore: Boolean = false,
     loadingMore: Boolean = false,
     onLoadMore: () -> Unit = {},
+    /** 批 4R-b（F06）：更早的一页没取到时的说明；null = 没有失败 */
+    appendError: String? = null,
+    /** 登录过期时的去处（批 4R-b，F06：此前这一态落进「别的」分支，整页空白） */
+    onLogin: () -> Unit = {},
+    /** 批 4R-b（F04）：站方确认发出去的那一条的文本——输入框只清与它相同修订的；处理完经 [onConfirmHandled] 告诉调用方 */
+    confirmedText: String? = null,
+    onConfirmHandled: () -> Unit = {},
+    /** 批 4R-b（F04）：结果未知、还没核对的那一条的文本；null = 没有。核对栏写它，重发只重发它 */
+    pendingUnknown: String? = null,
+    onResendPending: () -> Unit = {},
+    onDismissPending: () -> Unit = {},
     /** A0-1：对方的用户编号——对方说的话旁边显示他的头像 */
     peerUid: Long = 0,
     /** 合成会话（调试包）：自己发的气泡后面标「（合成）」。真实会话不标 */
@@ -166,10 +178,30 @@ fun ConversationDetailPage(
                 // 同构；新口径=合成关闭制，真实收发由登录态用户自然验证）。
                 // Confirmed 清空输入；Rejected 保留输入显错；Unknown→Verify 调用方核对。
                 var text by remember { mutableStateOf("") }
-                LaunchedEffect(sendState) {
-                    if (sendState.phase == WriteUiPhase.Done) text = ""
+                // 批 4R-b（F04）：只清与确认的那一条相同修订的输入——提交之后又改了字，新字留着
+                LaunchedEffect(sendState, confirmedText) {
+                    if (sendState.phase == WriteUiPhase.Done && confirmedText != null) {
+                        if (MessageSend.shouldClearInput(confirmedText, text)) text = ""
+                        onConfirmHandled()
+                    }
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    // 批 4R-b（F04）：核对栏——上一条结果未知时写明是哪一条，「重发上一条」只重发它；输入框里的草稿照常可以发
+                    if (pendingUnknown != null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                (MessageSend.verifyMessage(pendingUnknown) ?: "") + "。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onResendPending) { Text("重发上一条") }
+                            TextButton(onClick = onDismissPending) { Text("不用了") }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -184,14 +216,14 @@ fun ConversationDetailPage(
                         )
                         TextButton(
                             onClick = { onSend?.invoke(text.trim()) },
-                            enabled = text.isNotBlank() && sendState.phase != WriteUiPhase.Pending,
+                            enabled = text.isNotBlank() && MessageSend.canSend(sendState.phase),
                         ) {
                             Text(if (sendState.phase == WriteUiPhase.Pending) "…" else "发送")
                         }
                     }
                     val hint = when (sendState.phase) {
                         WriteUiPhase.Failed -> sendState.reason ?: "发送失败"
-                        WriteUiPhase.Verify -> "上次发送结果未知，待核对"
+                        WriteUiPhase.Verify -> "上一条发送结果未知，待核对"
                         WriteUiPhase.Done -> "已发送"
                         else -> null
                     }
@@ -243,6 +275,15 @@ fun ConversationDetailPage(
                 verticalArrangement = Arrangement.Center,
             ) { Text(state.message ?: "暂无消息", style = MaterialTheme.typography.bodyLarge) }
 
+            is UiState.AuthRequired -> Column(
+                Modifier.fillMaxSize().padding(padding),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("登录已过期，重新登录后可以继续看消息", style = MaterialTheme.typography.bodyLarge)
+                TextButton(onClick = onLogin, modifier = Modifier.padding(top = 12.dp)) { Text("去登录") }
+            }
+
             is UiState.RetryableError -> Column(
                 Modifier.fillMaxSize().padding(padding),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -256,41 +297,82 @@ fun ConversationDetailPage(
 
             is UiState.Data<*> -> {
                 val data = state.value as ConversationData
+                // 批 4R-b（F06）：更早的一页接在列表前面。加载之前记下第一条可见的消息和它的偏移，
+                // 接进去之后回到它——人看着的那一条不跳
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                var anchor by remember { mutableStateOf<Pair<String, Int>?>(null) }
+                LaunchedEffect(data.bubbles) {
+                    val a = anchor ?: return@LaunchedEffect
+                    anchor = null
+                    val i = data.bubbles.indexOfFirst { it.id == a.first }
+                    if (i >= 0) listState.scrollToItem(i, a.second)
+                }
                 LazyColumn(
-                Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(data.bubbles, key = { i, b -> "${b.id}_$i" }) { _, b ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = if (b.me) Arrangement.End else Arrangement.Start,
-                    ) {
-                        if (!b.me && peerUid > 0) {
-                            io.github.deserthouse.sdgun.core.image.UserAvatar(
-                                url = null, name = groupName, sizeDp = 32.dp, uid = peerUid,
-                            )
-                            Spacer(Modifier.width(8.dp))
+                    Modifier.fillMaxSize().padding(padding),
+                    state = listState,
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 较早的一端在最上面：「加载更早的消息」放在列表头上（批 4R-b，F06：此前页面根本没画这个入口）
+                    if (hasMore) {
+                        item(key = "older") {
+                            Column(
+                                Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (appendError != null) {
+                                    Text(
+                                        appendError,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                if (loadingMore) {
+                                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp))
+                                } else {
+                                    TextButton(onClick = {
+                                        // 记下现在第一条可见的消息（key = 消息编号_序号）和它的偏移；「加载更早」自己不算
+                                        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                                        val key = first?.key
+                                        if (key is String && key != "older") {
+                                            anchor = key.substringBeforeLast('_') to first.offset
+                                        }
+                                        onLoadMore()
+                                    }) { Text(if (appendError != null) "重试" else "加载更早的消息") }
+                                }
+                            }
                         }
-                        Surface(
-                            color = if (b.me) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = MaterialTheme.shapes.medium,
+                    }
+                    itemsIndexed(data.bubbles, key = { i, b -> "${b.id}_$i" }) { _, b ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (b.me) Arrangement.End else Arrangement.Start,
                         ) {
-                            Column(Modifier.padding(10.dp)) {
-                                // A-08：按内容块渲染（文字 / 行内表情图 / 链接 / 图片），不再直接显示 HTML 原文
-                                MessageBody(b, onOpenUrl) { viewer = io.github.deserthouse.sdgun.web.GalleryData(listOf(it), 0) }
-                                Text(
-                                    b.time + if (b.me && synthetic) "（合成）" else "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (!b.me && peerUid > 0) {
+                                io.github.deserthouse.sdgun.core.image.UserAvatar(
+                                    url = null, name = groupName, sizeDp = 32.dp, uid = peerUid,
                                 )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Surface(
+                                color = if (b.me) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    // A-08：按内容块渲染（文字 / 行内表情图 / 链接 / 图片），不再直接显示 HTML 原文
+                                    MessageBody(b, onOpenUrl) { viewer = io.github.deserthouse.sdgun.web.GalleryData(listOf(it), 0) }
+                                    Text(
+                                        b.time + if (b.me && synthetic) "（合成）" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
             }
 
             else -> {}
@@ -360,6 +442,11 @@ private fun MessageLink(link: ContentBlock.Link, onOpenUrl: (String) -> Unit) {
     )
 }
 
+/** 通知中心的分类条（批 4 收尾，审查报告 §二十七 F07）：每一项是（code，名字） */
+internal fun notificationChips(categories: List<Pair<String, String>>): List<Pair<String, String>> =
+    // 没有「全部」：接口按分类取（notifyList 的 code），没有「全部分类」这一路——此前点进去只剩一句「选择分类查看通知历史」
+    categories
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationPage(
@@ -422,7 +509,7 @@ fun NotificationPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(
-                        listOf("" to "全部") + categories,
+                        notificationChips(categories),
                         key = { "nc_${it.first}" },
                     ) { (code, label) ->
                         FilterChip(

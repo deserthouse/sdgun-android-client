@@ -77,6 +77,25 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     var topics by androidx.compose.runtime.mutableStateOf(idleTopics)
     var users by androidx.compose.runtime.mutableStateOf(idleUsers)
 
+    // 批 4R-b（审查报告 §二十七 F09）：每个页签各自记下最后提交上去的词。输入框是两个页签共用的——
+    // 圈子搜了「甲」、切到用户搜「乙」、再切回圈子：输入框里是「乙」，圈子页签留着「甲」的结果，看着像「乙」没结果又有结果
+    private val submitted = arrayOf("", "")
+
+    /** 这个页签现在的结果是用哪个词搜出来的；没搜过（或已清空）= null */
+    fun resultWordFor(tab: Int): String? = submitted[tab].ifBlank { null }
+
+    /**
+     * 页面上要写的那一句：这个页签有结果（或「未找到」），而输入框里的词已经不是结果用的那个——
+     * 写明下面是哪个词的结果，不偷偷按新词再搜。没有可说的 = null。
+     */
+    fun staleNoteFor(tab: Int): String? {
+        val st = if (tab == 0) topics else users
+        if (st === idleTopics || st === idleUsers) return null
+        if (st !is UiState.Data<*> && st !is UiState.Empty) return null
+        val word = resultWordFor(tab) ?: return null
+        return if (query.trim() == word) null else "下面是「$word」的结果；输入框里的词改了，点「搜索」看新的"
+    }
+
     // 两个页签各用一个任务槽、各数各的序号（2026-12-10，独立复审 R8-06）。原来两边共用一个：圈子搜索还在路上时
     // 切到用户页签再搜，圈子里那一次被取消，「搜索中…」留在那儿没人再写它——切回去就一直转，也没有重试入口。
     private val jobs = arrayOfNulls<kotlinx.coroutines.Job>(2)
@@ -97,6 +116,8 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
         }
         topics = idleTopics
         users = idleUsers
+        submitted[0] = ""
+        submitted[1] = ""
     }
 
     fun search(
@@ -105,6 +126,7 @@ class SearchOwner(private val scope: kotlinx.coroutines.CoroutineScope) {
     ) {
         val kw = query.trim()
         if (kw.isBlank()) return
+        submitted[mode] = kw
         val mySeq = seqs[mode].incrementAndGet()
         jobs[mode]?.cancel()
         when (mode) {
@@ -215,6 +237,15 @@ fun SearchPage(
             TabRow(selectedTabIndex = owner.mode) {
                 Tab(selected = owner.mode == 0, onClick = { owner.mode = 0 }, text = { Text("圈子") })
                 Tab(selected = owner.mode == 1, onClick = { owner.mode = 1 }, text = { Text("用户") })
+            }
+            // 批 4R-b（F09）：结果还是上一个词的、输入框已经改了——写明下面是哪个词的结果
+            owner.staleNoteFor(owner.mode)?.let { note ->
+                Text(
+                    note,
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             when (owner.mode) {
                 0 -> when (val st = owner.topics) {

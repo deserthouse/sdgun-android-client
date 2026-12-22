@@ -1,6 +1,6 @@
 package io.github.deserthouse.sdgun.feature.settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import io.github.deserthouse.sdgun.core.designsystem.AppBottomBar
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,34 +56,27 @@ fun SettingsScreen(
     onOpenSecurity: (() -> Unit)? = null,
     /** A3-5：关于页入口 */
     onOpenAbout: (() -> Unit)? = null,
+    /** 批 4R-b（审查报告 §二十七 F10）：「消息」上的未读——底栏 / 侧轨与根页同一份状态（此前设置页自己建了一个不带角标的底栏） */
+    unreadCount: Int = 0,
+    unreadDot: Boolean = false,
 ) {
     val dynamicColor by prefs.dynamicColor.collectAsStateCompat()
     val webTheme by prefs.webTheme.collectAsStateCompat()
     val textZoom by prefs.textZoom.collectAsStateCompat()
 
-    Scaffold(
-        bottomBar = {
-            // C-5：设置页底栏常驻；A70-02：设置属于"我的"，高亮 3（恰好一个选中项）
-            AppBottomBar(
-                activeIdx = 3,
-                onTab = onTab,
-            )
-        },
-        topBar = {
-            TopAppBar(
-                title = { Text("设置") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-            )
-        },
-    ) { padding ->
+    // C-5：设置页底栏常驻；A70-02：设置属于"我的"，高亮 3（恰好一个选中项）。
+    // 批 4R-b（F10）：改用根页同一个壳——宽屏是侧轨、窄屏是底栏，角标跟着同一份未读；带返回钮
+    io.github.deserthouse.sdgun.TabShell(
+        activeIdx = 3,
+        onTab = onTab,
+        unreadCount = unreadCount,
+        unreadDot = unreadDot,
+        title = "设置",
+        onBack = onBack,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -374,6 +368,33 @@ fun SettingsScreen(
             SettingsCard(title = "关于") {
                 AboutRow("版本", BuildConfig.VERSION_NAME + "（第三方客户端）")
                 AboutRow("数据来源", "SDGun 论坛的官方接口与网页版")
+
+                // 批 4R-b（审查报告 §二十七 F10）：关于页的入口。此前 onOpenAbout 传了进来、这一张卡里没有一行去用它，
+                // 「开源许可」「AI 使用声明」只在那一个到不了的页面上。文案与排法的合并归 V1-b
+                if (onOpenAbout != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenAbout)
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("关于此客户端", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "开源许可、AI 使用声明",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "打开关于页",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
 
                 // 批 A2 / A-13 ②：只在你点「检查」时才向 GitHub 发一次不带任何信息的请求，不自动检查
                 val context = LocalContext.current

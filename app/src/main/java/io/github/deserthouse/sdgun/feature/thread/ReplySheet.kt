@@ -157,7 +157,8 @@ fun ReplySheet(
                         }
                     }
                 }
-                pendingMentions.forEach { (_, name) ->
+                // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
+                PostContent.liveMentions(text, pendingMentions).forEach { (_, name) ->
                     Text(
                         "@$name",
                         style = MaterialTheme.typography.labelSmall,
