@@ -2,8 +2,10 @@ package io.github.deserthouse.sdgun.feature.media
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -143,18 +145,29 @@ fun VideoPlayerSheet(
                 },
                 modifier = Modifier.fillMaxWidth().height(240.dp),
             )
-            // 左右各留 16 dp、文字在这一行里竖直居中（2026-12-12：原来贴着屏幕左边，读 2.6.2 的证据截图时看到的）
+            // 左右各留 16 dp、文字在这一行里竖直居中（2026-12-12：原来贴着屏幕左边，读 2.6.2 的证据截图时看到的）。
+            // 批 V1-b（审查报告 §二十八.4 第 8 条）：高度从「固定 32 dp」改成「至少 32 dp」——阅读字号放大到 140% 时
+            // 这一行字比 32 dp 高，固定的框会把上下裁掉
             Text(
                 videoStatusText(phase, errorCodeName, errorMessage),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(32.dp)
+                    .heightIn(min = 32.dp)
                     .padding(horizontal = 16.dp)
+                    .padding(vertical = 4.dp)
                     .wrapContentHeight(Alignment.CenterVertically),
             )
             when (phase) {
-                VideoPhase.FAILED -> TextButton(onClick = { attempt++ }) { Text("重试") }
-                VideoPhase.ENDED -> TextButton(onClick = { attempt++ }) { Text("重播") }
+                // 批 V1-b：失败时只留一个主要动作——实心的「重试播放」。原来是和「重播」同款的小字「重试」，
+                // 和上面的失败原因挤在一起，分不出哪一个是该点的
+                VideoPhase.FAILED -> Button(
+                    onClick = { attempt++ },
+                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 8.dp),
+                ) { Text("重试播放") }
+                VideoPhase.ENDED -> TextButton(
+                    onClick = { attempt++ },
+                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 8.dp),
+                ) { Text("重播") }
                 else -> {}
             }
         }

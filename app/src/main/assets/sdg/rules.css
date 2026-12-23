@@ -252,6 +252,11 @@
            隐藏之并收掉 .header_xin 为其预留的 padding-bottom（.93rem），消除空灰带与红色残边 */
         body.sdg-home .header_xin { padding-bottom: 0 !important; }
         body.sdg-home #byg_header, body.sdg-home .hdc_xin { display: none !important; }
+        /* 频道条（#sdg-chips，position:sticky）吸顶（批 V1-b，审查报告 §二十八.4 第 7 条）：sticky 只在包含它的那个盒子里起作用。
+           站方模板给 html、body 都写了 height:100%——body 只有视口那么高，内容从它里面溢出去，频道条往下翻过一屏就跟着
+           body 的下沿走了（2026-12-22 探针实测：滚到 725 时它的上沿在 -81 = body 的 698 − 54 − 725）。
+           有频道条的页面把 body 放开成内容那么高；同一页把这一条注进去之后，滚到 725 时它在 [0,54] */
+        html body:has(> #sdg-chips) { height: auto !important; min-height: 100%; }
         /* AV-10：增强行网格化。站方行 li.cl 的天然结构=list_top（标题）+ list_bottom（作者/统计），
            注入的头像/封面/赞从 absolute/float 补丁改为网格列——140% 字号下标题不再挤进头像、
            统计不再压封面。选择器只命中 data-sdg-en 行：teardown 摘标记即自动解除（与撤销对称）。

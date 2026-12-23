@@ -73,6 +73,9 @@ fun LoginScreen(
     /** 批 4R-c（用户 2026-12-21 定）：游客的「我的」页给「最近浏览」的入口——记录一直在存，此前入口只在登录之后才有。
      *  「我的」页内嵌时传；独立登录页不传 = 不显示 */
     onOpenLocalHistory: (() -> Unit)? = null,
+    /** 批 V1-b（审查报告 §二十八.4 第 6 条）：嵌在某一个页签里的时候，标题写明登录是为了什么（「登录后查看消息」）——
+     *  此前嵌在「消息」页签里时，标题「登录 SDGun 社区账号」压在页签的标题下面，像是在重复页签。独立登录页不传 = 照旧 */
+    purpose: String? = null,
 ) {
     var account by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -124,7 +127,7 @@ fun LoginScreen(
             // 唯一设置入口（双齿轮=设置动作重复），空间让给内容
             Spacer(Modifier.height(12.dp))
             Text(
-                "登录 SDGun 社区账号",
+                purpose ?: "登录 SDGun 社区账号",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )

@@ -177,14 +177,10 @@ fun NewsScreen(
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     if (stale) {
                         item(key = "stale") {
-                            Text(
+                            // 旧资讯还在、只是刷新没成功：低强调的一条（批 V1-b 第 9 条），不占红底
+                            io.github.deserthouse.sdgun.core.designsystem.StaleNote(
                                 "刷新失败，展示的是缓存内容",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.errorContainer)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
                     }

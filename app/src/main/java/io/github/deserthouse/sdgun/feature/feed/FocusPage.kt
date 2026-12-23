@@ -207,11 +207,12 @@ private fun FocusFeed(
                     is UiState.Stale<*> -> s.stale as List<NewsItem>
                     else -> (s as UiState.Refreshing<List<NewsItem>>).stale
                 }
-                // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一张卡）；重试在途时先让位给下拉指示器
-                val staleMessage = (s as? UiState.Stale<*>)?.error?.takeIf { !refreshing }
-                Column(Modifier.fillMaxSize()) {
-                    // 刷新失败后的「重试」和下拉刷新一样：也把空着的图重新取
-                    io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner(
+                    // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一张卡）；重试在途时先让位给下拉指示器。
+                    // 旧卡还在，所以是低强调的一条（批 V1-b 第 9 条），不用红底
+                    val staleMessage = (s as? UiState.Stale<*>)?.error?.takeIf { !refreshing }
+                    Column(Modifier.fillMaxSize()) {
+                        // 刷新失败后的「重试」和下拉刷新一样：也把空着的图重新取
+                        io.github.deserthouse.sdgun.core.designsystem.PinnedStaleNote(
                         staleMessage,
                         onRetry = {
                             io.github.deserthouse.sdgun.core.image.SdImages.resetFailures()
@@ -260,8 +261,9 @@ private fun FeedList(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(padding),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        // 批 V1-b（审查报告 §二十八.4 第 1 条）：卡片之间从 6 dp 放宽到 10 dp——6 dp 时相邻两张卡几乎贴着，分不出是两张
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         items(items, key = { it.id }) { item ->
             FeedCard(item, enabled = item.target != null, onOpenAuthor = onOpenAuthor) {
@@ -405,30 +407,56 @@ private fun CardTitle(item: NewsItem) {
     )
 }
 
-/** A0-6：作者行——头像与名字可点进资料页（四个板块频道的条目只有作者编号、没有作者名，写成「来自 某频道」） */
+/** 作者行的三样（纯函数，JVM 可测；批 V1-b，审查报告 §二十八.4 第 1 条）：头像是不是作者入口、名字位置写什么、那几个字是不是作者入口 */
+internal data class AuthorRowSpec(
+    /** 头像能点进作者资料页：有作者编号就能 */
+    val avatarIsEntry: Boolean,
+    /** 名字位置的字：有昵称写昵称；只有作者编号的条目写「来自 某频道」 */
+    val who: String,
+    /** 名字那几个字能不能点：只有它真是昵称的时候才能——「来自 某频道」是出处，不是人 */
+    val nameIsEntry: Boolean,
+    /** 名字是昵称（不是出处） */
+    val hasName: Boolean,
+)
+
+/**
+ * 四个板块频道的条目只有作者编号、没有昵称。此前「来自 某频道」这几个字也做成可点的，点了进的是作者资料页——
+ * 出处文字假扮了人名。现在：头像照旧是作者入口（有编号就能点），「来自 某频道」只说明出处、不可点。
+ * 缺作者编号时头像也不可点；昵称后面照旧跟出处、时间和评论数。
+ */
+internal fun authorRowSpec(authorId: Long?, authorName: String?, source: String): AuthorRowSpec {
+    val name = authorName?.trim().orEmpty()
+    return if (name.isNotEmpty()) {
+        AuthorRowSpec(avatarIsEntry = (authorId ?: 0L) > 0, who = name, nameIsEntry = (authorId ?: 0L) > 0, hasName = true)
+    } else {
+        AuthorRowSpec(avatarIsEntry = (authorId ?: 0L) > 0, who = "来自 $source", nameIsEntry = false, hasName = false)
+    }
+}
+
+/** 作者行：头像与昵称是作者入口（A0-6）；出处文字不可点（批 V1-b） */
 @Composable
 private fun AuthorRow(item: NewsItem, onOpenAuthor: (Long) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val uid = item.authorId ?: 0L
-        val who = item.authorName ?: "来自 ${item.source}"
+        val spec = authorRowSpec(item.authorId, item.authorName, item.source)
         io.github.deserthouse.sdgun.core.image.UserAvatar(
-            url = item.authorAvatar, name = who, sizeDp = 22.dp, uid = uid,
-            modifier = Modifier.clickable(enabled = uid > 0) { onOpenAuthor(uid) },
+            url = item.authorAvatar, name = if (spec.hasName) spec.who else "作者", sizeDp = 22.dp, uid = uid,
+            modifier = Modifier.clickable(enabled = spec.avatarIsEntry) { onOpenAuthor(uid) },
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            who,
+            spec.who,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
-                .clickable(enabled = uid > 0) { onOpenAuthor(uid) },
+                .let { m -> if (spec.nameIsEntry) m.clickable { onOpenAuthor(uid) } else m },
         )
         Spacer(Modifier.width(8.dp))
         Text(
             listOfNotNull(
-                item.source.takeIf { item.authorName != null && it.isNotBlank() },
+                item.source.takeIf { spec.hasName && it.isNotBlank() },
                 item.timeText,
                 item.comments?.let { "$it 评论" },
             ).joinToString(" · "),
@@ -498,6 +526,9 @@ private fun ChannelBar(
 /**
  * 一个页签：名字左右各留 10 dp；一级页签高 51 dp（名字一行 + 上下各 12 dp + 3 dp 的线），分类页签矮一些。
  * 选中的那条线是主题色，没选中时透明。
+ * 批 V1-b（审查报告 §二十八.4 第 1 条）：分类页签选中的样子换成浅色的胶囊、不画线——原来两行各有一条同样颜色的线
+ * * （一级一条 3 dp、分类一条 2 dp），屏上同时亮着两条，分不出哪一条说的是「现在在哪一页」。
+ * 高度 32 dp（原来 30 dp：上下各 8 + 一行 20 + 线 2），上机检查按节点现读矩形，不写死。
  */
 @Composable
 private fun ChannelTab(
@@ -513,6 +544,26 @@ private fun ChannelTab(
         if (selected) runCatching { bring.bringIntoView() }
     }
     val colors = MaterialTheme.colorScheme
+    if (!emphasized) {
+            androidx.compose.foundation.layout.Box(
+                Modifier
+                    .padding(horizontal = 4.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                    .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                    .bringIntoViewRequester(bring)
+                    .testTag(tag)
+                    .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+            Text(
+                label,
+                color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
+        }
+        return
+    }
     Column(
         Modifier
             .width(IntrinsicSize.Max)

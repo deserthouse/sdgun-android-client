@@ -1469,6 +1469,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                         onLoggedIn = { /* token 翻转自动切到消息面 */ },
                         onOpenSettings = { navController.navigate("settings") },
                         embedded = true,
+                        purpose = "登录后查看消息",
                     )
                 } else {
                     val profileFake by prefs.profileFake.collectAsState()
@@ -1542,6 +1543,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                         // 批 4R-c（用户 2026-12-21 定）：游客的「我的」页也给「最近浏览」的入口
                         onOpenLocalHistory = { navController.navigate("profile/local_history") },
                         embedded = true,
+                        purpose = "登录后管理个人资料",
                     )
                 } else {
                     val profileFake by prefs.profileFake.collectAsState()

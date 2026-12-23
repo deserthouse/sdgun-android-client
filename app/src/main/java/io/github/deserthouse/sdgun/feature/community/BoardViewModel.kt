@@ -114,9 +114,12 @@ class BoardViewModel(
         val oldRows = rows.toList()
         val oldPage = page
         val oldTotal = totalPages
+        // 批 V1-b（审查报告 §二十八.4 第 2、9 条）：上一次取到的是空页（选了一个最近没有帖子的分类）——刷新没取到时
+        // 那一句话和「查看全部分类」都留着，上面加一条低强调的提示。原来落到 applyFirst(null)：整页换成「板块加载失败」
+        val wasEmpty = oldRows.isEmpty() && (listState is UiState.Empty || listState is UiState.Stale<*>)
         if (oldRows.isNotEmpty()) {
             listState = UiState.Refreshing(BoardListRepository.PageResult(oldRows, page, totalPages))
-        } else if (listState is UiState.Empty) {
+        } else if (wasEmpty) {
             // 空态里的下拉刷新（2026-12-12，独立复审 R8-14）：原来这里同样回到 InitialLoading——而空态那一支根本没包下拉刷新，
             // 这段走不到。现在空态也能下拉：转着圈等，那一句话还在，不闪成骨架屏
             listState = UiState.Refreshing(
@@ -129,14 +132,14 @@ class BoardViewModel(
         job = scope.launch {
             val pr = fetchPage(fid, 1, order, typeId)
             if (gen.get() != g) return@launch
-            if (pr == null && oldRows.isNotEmpty()) {
+            if (pr == null && (oldRows.isNotEmpty() || wasEmpty)) {
                 // R0-2（A31-S01）：刷新失败保旧行（Stale 可重试），页元数据一并回滚——
                 // 旧实现走 applyFirst(null)=RetryableError 丢掉全部已取得内容（审查实锤）
                 rows.clear(); rows.addAll(oldRows)
                 page = oldPage; totalPages = oldTotal
                 listState = UiState.Stale(
-                    BoardListRepository.PageResult(oldRows, oldPage, oldTotal),
-                    "刷新失败，内容仍可浏览，可重试",
+                    BoardListRepository.PageResult(oldRows, oldPage, oldTotal, emptyHint = if (wasEmpty) lastEmptyHint else null),
+                    if (wasEmpty) "刷新失败，可重试" else "刷新失败，内容仍可浏览，可重试",
                 )
             } else {
                 applyFirst(pr)

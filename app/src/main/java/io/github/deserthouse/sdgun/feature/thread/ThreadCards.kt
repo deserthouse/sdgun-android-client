@@ -6,6 +6,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -483,6 +484,10 @@ fun RichText(
     )
 }
 
+/** 楼层头要不要第二行（纯函数，JVM 可测；批 V1-b）：勋章、认证、用户组、IP 属地有一样才画 */
+internal fun hasFloorSubline(floor: ThreadRepository.Floor): Boolean =
+    listOfNotNull(floor.medalUrl, floor.certUrl, floor.groupIcoUrl, floor.ipLocation).any { it.isNotBlank() }
+
 /** 楼层卡（A70-04 块化）：楼层号+作者+内容块（图文交错）+时间/赞（G4 点赞按钮化）。 */
 @Composable
 fun FloorCard(
@@ -522,18 +527,6 @@ fun FloorCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            // X1-2（A1104-F09）：勋章/认证/用户组小图标+IP 属地（supplemental_surface）
-            floor.medalUrl?.let { FloorBadgeIcon(it, "勋章") }
-            floor.certUrl?.let { FloorBadgeIcon(it, "认证") }
-            floor.groupIcoUrl?.let { FloorBadgeIcon(it, "用户组") }
-            floor.ipLocation?.let {
-                Text(
-                    "IP属地 $it",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
             if (floor.isPublisher) {
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -549,6 +542,26 @@ fun FloorCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        // 批 V1-b（审查报告 §二十八.4 第 3 条）：X1-2 的勋章 / 认证 / 用户组小图标与 IP 属地挪到轻量的第二行——
+        // 原来全挤在名字那一行上，名字、徽章、属地、楼号争同一条，名字被压得很短。一样都没有时整行不画
+        if (hasFloorSubline(floor)) {
+            Row(
+                Modifier.padding(start = 34.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                floor.medalUrl?.let { FloorBadgeIcon(it, "勋章") }
+                floor.certUrl?.let { FloorBadgeIcon(it, "认证") }
+                floor.groupIcoUrl?.let { FloorBadgeIcon(it, "用户组") }
+                floor.ipLocation?.let {
+                    Text(
+                        "IP属地 $it",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(4.dp))
         // R6+S07：引用块整块点击=定位被引楼层；「引用回复」显式小钮=写表单动作（两语义分离）
         floor.quoteAuthor?.let { qa ->
@@ -561,26 +574,26 @@ fun FloorCard(
                         if (floor.quotedPid != null) m.clickable { onLocateQuote(floor.quotedPid) } else m
                     },
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(qa, style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f))
-                    if (floor.quotedPid != null) {
-                        TextButton(
-                            onClick = { onReplyToQuote(floor.quotedPid) },
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(24.dp),
-                        ) {
-                            Text("引用回复", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                }
+                Text(qa, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
                 // 引用的内容是 HTML 片段：和正文走同一套清洗（实体还原、标签剥掉、换行留着）。
                 // 2026-12-10 之前原样显示——「&nbsp;&nbsp;」直接上屏（2.6.1 的 av23_t1_jump_last.png，已知问题 4）
                 floor.quoteText?.let {
                     Text(cleanText(it), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (floor.quotedPid != null) {
+                // 批 V1-b（审查报告 §二十八.4 第 3 条）：「引用回复」从引用块里拿出来，放在块的下面——
+                // 原来它是嵌在整块跳转热区里的一个 24 dp 高的小钮，想点它、差几个像素就点成了「跳到被引楼层」
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(
+                        onClick = { onReplyToQuote(floor.quotedPid) },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Text("引用回复", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             Spacer(Modifier.height(4.dp))

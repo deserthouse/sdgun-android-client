@@ -76,6 +76,11 @@ internal fun pageLabel(page: Int, total: Int, descending: Boolean = false): Stri
     if (total <= 1) "" else (if (descending) "倒序 " else "") + "${page.coerceIn(1, total)}/$total"
 
 /**
+ * 底栏的「赞」画不画（纯函数，JVM 可测；批 V1-b）：主楼到了才画。加载中、失败、要登录、没有权限时都不画。
+ */
+internal fun bottomBarShowsApplaud(opState: UiState<*>): Boolean = opState is UiState.Data<*>
+
+/**
  * 「跳楼」对话框输入框下面的那一句（纯函数，JVM 可测；2026-12-12，独立复审 R6-A05）：标签里原来写死「如 3385」，
  * 帖子没有那么多楼时像是在说这个数。主楼带回复数时写「本帖约 N 楼」（回复数 + 1；站方屏蔽过楼层的会偏，所以写「约」），
  * 没有回复数、或者认不出数字时是空串（对话框里不放这一句）。
@@ -263,51 +268,62 @@ fun ThreadPage(
         bottomBar = {
             // A-17：三段——「写评论…」条 + 页码「n/N」+ 赞。G4 回复入口：登录态点开编辑器，游客引导登录（路由层跳转）；
             // ⑦：主楼没到（加载中、失败）时登录态不可点
-            Row(
+            // 宽屏上这一条的内容与正文同宽（720，居中），底色照旧通栏（批 V1-b 上机看页面：正文限宽之后底栏还通栏，
+            // 「登录后回复」比正文长出一大截）。先 widthIn 再 fillMaxWidth，与正文那一列同一个次序
+            Box(
                 Modifier.fillMaxWidth()
                     .navigationBarsPadding()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
-                CommentEntry(
-                    label = if (isLoggedIn) "写评论…" else "登录后回复",
-                    enabled = replyEntryEnabled(isLoggedIn, opState),
-                    onClick = onReply,
-                    modifier = Modifier.weight(1f),
-                )
-                when {
-                    totalPages > 1 -> {
-                        val label = pageLabel(visiblePage, totalPages, descending)
-                        TextButton(
-                            onClick = { showPageDialog = true },
-                            modifier = Modifier
-                                .widthIn(min = PAGE_SLOT_DP)
-                                .semantics {
-                                    contentDescription = if (descending) {
-                                        "翻页（倒序），当前第 $visiblePage 页，共 $totalPages 页"
-                                    } else {
-                                        "翻页，当前第 $visiblePage 页，共 $totalPages 页"
-                                    }
-                                },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
+                Row(
+                    Modifier.widthIn(max = 720.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CommentEntry(
+                        label = if (isLoggedIn) "写评论…" else "登录后回复",
+                        enabled = replyEntryEnabled(isLoggedIn, opState),
+                        onClick = onReply,
+                        modifier = Modifier.weight(1f),
+                    )
+                    when {
+                        totalPages > 1 -> {
+                            val label = pageLabel(visiblePage, totalPages, descending)
+                            TextButton(
+                                onClick = { showPageDialog = true },
+                                modifier = Modifier
+                                    .widthIn(min = PAGE_SLOT_DP)
+                                    .semantics {
+                                        contentDescription = if (descending) {
+                                            "翻页（倒序），当前第 $visiblePage 页，共 $totalPages 页"
+                                        } else {
+                                            "翻页，当前第 $visiblePage 页，共 $totalPages 页"
+                                        }
+                                    },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        // 页码的位置先留出来（2026-12-10，已知第 6 项）：页码要等楼层的第 1 页到了才知道。原来在楼层的第 1 页
+                        // 到之前底栏是「写评论 + 赞」，多页的帖子一有页码，写评论那一条就窄一截、跳一下。
+                        // 楼层还没到之前先占着同样宽的一块；只有一页的帖子这块在列表出现的同时收掉，看不出跳
+                        floorsState is UiState.InitialLoading || floorsState is UiState.Refreshing<*> ->
+                            Spacer(Modifier.width(PAGE_SLOT_DP))
+                    }
+                    // A3-3/X3-2：底部赞钮（高频拇指区；Pending 禁点）。
+                    // 批 V1-b（审查报告 §二十八.4 第 3 条）：主楼没到（加载中、失败）时收起——灰着的「赞」什么也赞不了，失败页上只该有重试
+                    if (bottomBarShowsApplaud(opState)) {
+                        OutlinedButton(
+                            onClick = { onApplaud(opPid) },
+                            enabled = opPid > 0 && opApplaudState.phase != WriteUiPhase.Pending,
                         ) {
-                            Text(label, style = MaterialTheme.typography.labelLarge)
+                            Text(if (opApplauded) "已赞" else "赞")
                         }
                     }
-                    // 页码的位置先留出来（2026-12-10，已知第 6 项）：页码要等楼层的第 1 页到了才知道。原来在楼层的第 1 页
-                    // 到之前底栏是「写评论 + 赞」，多页的帖子一有页码，写评论那一条就窄一截、跳一下。
-                    // 楼层还没到之前先占着同样宽的一块；只有一页的帖子这块在列表出现的同时收掉，看不出跳
-                    floorsState is UiState.InitialLoading || floorsState is UiState.Refreshing<*> ->
-                        Spacer(Modifier.width(PAGE_SLOT_DP))
-                }
-                // A3-3/X3-2：底部赞钮（高频拇指区；Pending 禁点）
-                OutlinedButton(
-                    onClick = { onApplaud(opPid) },
-                    enabled = opPid > 0 && opApplaudState.phase != WriteUiPhase.Pending,
-                ) {
-                    Text(if (opApplauded) "已赞" else "赞")
                 }
             }
         },
@@ -428,8 +444,11 @@ fun ThreadPage(
     LazyColumn(
         state = floorsListState,
         modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 720.dp),
+            // 先限宽再撑满（批 V1-b，审查报告 §二十八.4 第 3 条）：原来的次序是先 fillMaxSize 再 widthIn(max = 720)——
+            // 撑满先把最小宽度定成了父布局的宽度，限宽落在它后面，宽屏（840 dp 以上）上正文照样拉满。
+            // 居中的父布局给这一列的约束是松的，先 widthIn 把上限收到 720，再 fillMaxSize 在这个上限里撑满
+            .widthIn(max = 720.dp)
+            .fillMaxSize(),
     ) {
                     item(key = "op_head") {
                         // WP9/V03（A1104-V03）：独占分享/举报行删除——动作已并入 OpHeader
@@ -638,13 +657,10 @@ private fun LazyListScope.floorsItems(
 
         is UiState.Stale<ThreadRepository.FloorsPage> -> {
             item(key = "floors_stale") {
-                Text(
+                // 旧楼层还在、只是刷新没成功：低强调的一条（批 V1-b 第 9 条），不占红底
+                io.github.deserthouse.sdgun.core.designsystem.StaleNote(
                     fs.error,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
             floorEntries(fs.stale, applaudStates, applaudedIds, onApplaud, onOpenImage, onOpenUrl, onDownloadAttachment, onLocateQuote, onReplyToQuote, onOpenUser)

@@ -124,7 +124,9 @@ class A2SettingsTest {
             ),
             inCode,
         )
-        val note = File("src/main/java/io/github/deserthouse/sdgun/feature/settings/SettingsScreen.kt").readText()
+        // 批 V1-b（2026-12-22）：主机清单的说明收进了 AboutCopy（AboutPage.kt），设置页的「关于」卡与关于页都从那里取
+        val note = File("src/main/java/io/github/deserthouse/sdgun/feature/settings/AboutPage.kt").readText() +
+            File("src/main/java/io/github/deserthouse/sdgun/feature/settings/SettingsScreen.kt").readText()
         for (h in inCode) assertTrue("源码里有 $h，设置页的说明里没写", note.contains(h))
     }
 

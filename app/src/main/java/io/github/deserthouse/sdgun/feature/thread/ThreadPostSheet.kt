@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -618,6 +621,13 @@ internal fun imagePickPlan(free: Int): ImagePickPlan? = when {
     else -> ImagePickPlan.Many(free)
 }
 
+/** 图片选满了时「选图」旁边写的那一句（批 V1-b，审查报告 §二十八.4 第 4 条）；没满 = 不写。纯函数，JVM 可测 */
+internal fun imageLimitNote(imageCount: Int, max: Int = UploadQueueOwner.MAX_IMAGES): String? =
+    if (imageCount >= max) "图片最多 $max 张，已经选满了" else null
+
+/** 版块要求必选分类、没选就点发布时的提示（贴在分类下面） */
+internal const val CATEGORY_REQUIRED = "请先选一个分类"
+
 /**
  * 发帖底部表单。提交链路：validate → onSubmit(form)（调用方接 MutationRunner）。
  * A-12：正文里可以插表情代码（预览时显示成图），可以选图、选视频；预览按发出去的样子渲染。
@@ -679,6 +689,14 @@ fun ThreadPostSheet(
     ) {
         localError.value = null
     }
+    // 批 V1-b：必选分类的提示一出现就滚进视野（它贴在分类下面，发布按钮在表单最底下，点到的时候分类多半已经滚出屏了）
+    val categoryNoteBring = remember { BringIntoViewRequester() }
+    val categoryMissing = localError.value == CATEGORY_REQUIRED && postTypes.isNotEmpty()
+    androidx.compose.runtime.LaunchedEffect(categoryMissing) {
+        if (categoryMissing) {
+            try { categoryNoteBring.bringIntoView() } catch (_: kotlinx.coroutines.CancellationException) {}
+        }
+    }
 
     fun pushDraft() { onDraftChange?.invoke(title, content.text) }
     androidx.compose.runtime.LaunchedEffect(insertMention) {
@@ -694,15 +712,28 @@ fun ThreadPostSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                // 装机取证修正：增高后的表单，发布钮会被压进手势条区——导航栏避让 + 底部余量
+                // 装机取证修正：增高后的表单，发布钮会被压进手势条区——导航栏避让 + 底部余量。
+                // 批 V1-b（审查报告 §二十八.4 第 4 条）：再加键盘避让，跟在导航栏避让后面——键盘弹出来的时候表单的可滚区
+                // 缩到键盘上方，工具行和发布按钮滚得到、点得着（原来键盘盖住下面一截）
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                "发帖到「$boardName」",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            // 标题行：左「发帖到「…」」，右「预览 / 返回编辑」（批 V1-b 挪到这一行，与回复面板同款）。
+            // 预览按发出去的样子渲染——表情成图、图片成缩略图。批 V1-b（审查报告 §二十八.4 第 4 条）：预览时只画预览——
+            // 原来标题框、分类、工具行、@ 名单、表情面板、上传行照旧画着，预览夹在中间像一张插进去的卡片。
+            // 现在这些都归到编辑态；切到预览时表情面板收起
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "发帖到「$boardName」",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { preview = !preview; showFaces = false }) {
+                    Text(if (preview) "返回编辑" else "预览")
+                }
+            }
             if (!authed) {
                 // 游客给可执行下一步——登录 CTA（表单内容已自动保存，登录回来恢复）
                 Column {
@@ -726,37 +757,6 @@ fun ThreadPostSheet(
                         .padding(10.dp),
                 )
             }
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it; onDraftChange?.invoke(title, content.text) },
-                label = { Text("标题") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            // 分类 chips
-            if (postTypes.isNotEmpty()) {
-                Text(if (typeRequire) "分类（必选）" else "分类", style = MaterialTheme.typography.titleSmall)
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(
-                        (if (typeRequire) emptyList() else listOf(-1 to "不选")) + postTypes,
-                        key = { "pt_${it.first}" },
-                    ) { (id, name) ->
-                        FilterChip(
-                            selected = selectedTypeId == if (id == -1) null else id,
-                            onClick = { selectedTypeId = if (id == -1) null else id },
-                            label = { Text(name) },
-                        )
-                    }
-                }
-            }
-            // 预览切换（编辑 / 预览；预览按发出去的样子渲染——表情成图、图片成缩略图）
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { preview = !preview }) {
-                    Text(if (preview) "返回编辑" else "预览")
-                }
-            }
             if (preview) {
                 PostPreview(
                     title = title,
@@ -765,6 +765,41 @@ fun ThreadPostSheet(
                     tasks = uploadTasks,
                 )
             } else {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it; onDraftChange?.invoke(title, content.text) },
+                    label = { Text("标题") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // 分类 chips
+                if (postTypes.isNotEmpty()) {
+                    Text(if (typeRequire) "分类（必选）" else "分类", style = MaterialTheme.typography.titleSmall)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(
+                            (if (typeRequire) emptyList() else listOf(-1 to "不选")) + postTypes,
+                            key = { "pt_${it.first}" },
+                        ) { (id, name) ->
+                            FilterChip(
+                                selected = selectedTypeId == if (id == -1) null else id,
+                                onClick = { selectedTypeId = if (id == -1) null else id },
+                                label = { Text(name) },
+                            )
+                        }
+                    }
+                    // 批 V1-b：必选分类的提示贴在分类下面，并把它滚进视野——原来和别的错误一起排在最底下，
+                    // 中间隔着正文、工具行和发布按钮，看不出是在说哪一项
+                    if (categoryMissing) {
+                        Text(
+                            CATEGORY_REQUIRED,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.bringIntoViewRequester(categoryNoteBring),
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = content,
                     onValueChange = { content = it; onDraftChange?.invoke(title, content.text) },
@@ -775,51 +810,59 @@ fun ThreadPostSheet(
             }
 
             // 工具行：@、表情、选图、选视频
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (onShowUserPicker != null) {
-                    TextButton(onClick = { onShowUserPicker() }) {
-                        Text("@", style = MaterialTheme.typography.titleLarge)
+            if (!preview) {
+                val imageCount = uploadTasks.count { it.kind == UploadKind.IMAGE }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (onShowUserPicker != null) {
+                        TextButton(onClick = { onShowUserPicker() }) {
+                            Text("@", style = MaterialTheme.typography.titleLarge)
+                        }
                     }
-                }
-                TextButton(onClick = { showFaces = !showFaces }) {
-                    Text(if (showFaces) "收起表情" else "表情")
-                }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onPickImages, enabled = authed) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Text("选图")
-                }
-                if (videoOpen) {
-                    TextButton(onClick = onPickVideo, enabled = authed) {
+                    TextButton(onClick = { showFaces = !showFaces }) {
+                        Text(if (showFaces) "收起表情" else "表情")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    // 批 V1-b：图片选满了，「选图」不再可点，下面写明（原来点了没反应，也不说为什么）
+                    TextButton(onClick = onPickImages, enabled = authed && imageLimitNote(imageCount) == null) {
                         Icon(Icons.Filled.Add, contentDescription = null)
-                        Text("选视频")
+                        Text("选图")
+                    }
+                    if (videoOpen) {
+                        TextButton(onClick = onPickVideo, enabled = authed) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text("选视频")
+                        }
                     }
                 }
-            }
-            // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
-            PostContent.liveMentions(content.text, pendingMentions).forEach { (_, name) ->
-                Text(
-                    "@$name",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            if (showFaces) {
-                SmileyPanel(onPick = { name ->
-                    content = insertAtCursor(content, Smilies.code(name))
-                    pushDraft()
-                })
+                imageLimitNote(imageCount)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
+                PostContent.liveMentions(content.text, pendingMentions).forEach { (_, name) ->
+                    Text(
+                        "@$name",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (showFaces) {
+                    SmileyPanel(onPick = { name ->
+                        content = insertAtCursor(content, Smilies.code(name))
+                        pushDraft()
+                    })
+                }
+
+                // 图片与视频：任务态（等待 / 进度 / 已上传 / 失败可重试可移除）。预览里附件是缩略图，不画任务行
+                if (uploadTasks.isNotEmpty()) {
+                    Text("图片与视频", style = MaterialTheme.typography.titleSmall)
+                }
+                uploadTasks.forEach { t ->
+                    UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
+                }
             }
 
-            // 图片与视频：任务态（等待 / 进度 / 已上传 / 失败可重试可移除）
-            if (uploadTasks.isNotEmpty()) {
-                Text("图片与视频", style = MaterialTheme.typography.titleSmall)
-            }
-            uploadTasks.forEach { t ->
-                UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
-            }
-
-            localError.value?.let {
+            // 分类那一条贴在分类下面（编辑态）；预览里没有分类那一行，它回到这里
+            localError.value?.takeIf { it != CATEGORY_REQUIRED || preview }?.let {
                 Text(it, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall)
             }
@@ -862,7 +905,7 @@ fun ThreadPostSheet(
                         title.isBlank() -> "请填写标题"
                         content.text.isBlank() && !hasMedia -> "请写点内容，或者加一张图"
                         // 版块要求必选分类
-                        typeRequire && selectedTypeId == null -> "请先选一个分类"
+                        typeRequire && selectedTypeId == null -> CATEGORY_REQUIRED
                         else -> uploadBlockedReason(uploadTasks)
                     }
                     if (localError.value == null) onSubmit(title.trim(), content.text, selectedTypeId)

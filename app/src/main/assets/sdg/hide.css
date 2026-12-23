@@ -6,3 +6,9 @@
            右下浮动"导航"球（byg_scrolltop）均为重复导航——隐藏，只保一套宿主导航。 */
         .hdc_xin, .byg_scrolltop { display: none !important; }
 
+        /* 批 V1-b（审查报告 §二十八.4 第 7 条）：红头收掉了，包着它的那层 .header_xin 还留着给它垫底的 padding-bottom
+           （站方模板 style.css 的 .header_xin{padding-bottom:.48rem}，有的页还带一行 margin-bottom）——首页由 rules.css 的
+           body.sdg-home 那一条收掉，别的页（个人空间、板块、帖子……）没有，顶栏下面空出的那条灰带就是它。
+           2026-12-22 查过来源：是网页这一层的占位，不是宿主的内边距 */
+        html body .header_xin, html body .header_search_big.bg_xin .header_xin { padding-bottom: 0 !important; margin-bottom: 0 !important; }
+

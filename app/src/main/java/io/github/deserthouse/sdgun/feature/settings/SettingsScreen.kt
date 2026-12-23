@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.PaddingValues
 import io.github.deserthouse.sdgun.BuildConfig
 import io.github.deserthouse.sdgun.data.repository.AppPrefs
 import kotlinx.coroutines.Dispatchers
@@ -97,69 +100,28 @@ fun SettingsScreen(
             }
 
             SettingsCard(title = "阅读") {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    // 拖动只更新本地态，松手才落盘（避免一次拖动写几十次 SP + WebView 设置）
-                    var zoomLocal by remember(textZoom) { mutableFloatStateOf(textZoom.toFloat()) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("网页文字大小", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "${zoomLocal.toInt()}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    // C10：连续滑条（steps 的末端 tick 在满值时与拇指并成"杂线"），松手取整 10
-                    Slider(
-                        value = zoomLocal,
-                        onValueChange = { zoomLocal = it },
-                        onValueChangeFinished = {
-                            val snapped = ((zoomLocal / 10f).let { it.toInt() + if (it % 1 >= 0.5f) 1 else 0 }) * 10
-                            zoomLocal = snapped.toFloat()
-                            prefs.setTextZoom(snapped)
-                        },
-                        valueRange = 100f..140f,
-                    )
-                    Text(
-                        "仅影响论坛页面文字；100% 为网页默认",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    // U4 补真实现（A-R3）：原生阅读字号（v1.11.0 纯声明勘误后兑现）
-                    val nativeScale by prefs.nativeFontScale.collectAsStateCompat()
-                    var nativeLocal by remember(nativeScale) { mutableFloatStateOf(nativeScale.toFloat()) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("原生阅读字号", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "${nativeLocal.toInt()}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Slider(
-                        value = nativeLocal,
-                        onValueChange = { nativeLocal = it },
-                        onValueChangeFinished = {
-                            val snapped = ((nativeLocal / 10f).let { it.toInt() + if (it % 1 >= 0.5f) 1 else 0 }) * 10
-                            nativeLocal = snapped.toFloat()
-                            prefs.setNativeFontScale(snapped)
-                        },
-                        valueRange = 100f..140f,
-                    )
-                    Text(
-                        "作用于聚焦/帖子等原生页正文；与网页文字大小独立",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                // 批 V1-b（审查报告 §二十八.4 第 6 条）：两根滑杆各带一段随值变的样本和「还原」——此前相邻两根都只写「100%」，
+                // 调的是哪一段文字、调到多少看不出来。拖动只更新本地态，松手才落盘（避免一次拖动写几十次 SP + WebView 设置）
+                var zoomLocal by remember(textZoom) { mutableFloatStateOf(textZoom.toFloat()) }
+                FontScaleSlider(
+                    title = "网页文字大小",
+                    note = "仅影响论坛页面文字；100% 为网页默认",
+                    value = zoomLocal,
+                    onDrag = { zoomLocal = it },
+                    onCommit = { snapped -> zoomLocal = snapped.toFloat(); prefs.setTextZoom(snapped) },
+                    onReset = { zoomLocal = 100f; prefs.setTextZoom(100) },
+                )
+                // U4 补真实现（A-R3）：原生阅读字号（v1.11.0 纯声明勘误后兑现）
+                val nativeScale by prefs.nativeFontScale.collectAsStateCompat()
+                var nativeLocal by remember(nativeScale) { mutableFloatStateOf(nativeScale.toFloat()) }
+                FontScaleSlider(
+                    title = "原生阅读字号",
+                    note = "作用于聚焦/帖子等原生页正文；与网页文字大小独立",
+                    value = nativeLocal,
+                    onDrag = { nativeLocal = it },
+                    onCommit = { snapped -> nativeLocal = snapped.toFloat(); prefs.setNativeFontScale(snapped) },
+                    onReset = { nativeLocal = 100f; prefs.setNativeFontScale(100) },
+                )
             }
 
             // C6：调试桥只在 debug 构建存在（release 永不注册接收器，开关是无效摆设）
@@ -278,6 +240,8 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    // 批 V1-b（审查报告 §二十八.4 第 6 条）：两个「清除」各叫各的名字——缓存这一张卡叫「清缓存」，
+                    // 下面「账户」卡里清网页登录的那一个叫「清网页登录」（原来两个按钮都只写「清除」）
                     TextButton(
                         enabled = !clearing && cacheBytes != null,
                         onClick = {
@@ -296,7 +260,7 @@ fun SettingsScreen(
                                 }
                             }
                         },
-                    ) { Text(if (clearing) "清除中" else "清除") }
+                    ) { Text(if (clearing) "清除中" else "清缓存") }
                 }
             }
 
@@ -361,7 +325,7 @@ fun SettingsScreen(
                     TextButton(
                         enabled = !clearing,
                         onClick = { clearing = true; onClearLoginState { done = true; clearing = false } },
-                    ) { Text(if (clearing) "清除中" else "清除") }
+                    ) { Text(if (clearing) "清除中" else "清网页登录") }
                 }
             }
 
@@ -383,7 +347,7 @@ fun SettingsScreen(
                         Column(Modifier.weight(1f)) {
                             Text("关于此客户端", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "开源许可、AI 使用声明",
+                                "AI 使用声明、数据说明、开源许可",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -437,22 +401,11 @@ fun SettingsScreen(
                     }
                 }
 
-                // 批 A2 / A-13 ④：说明按现状重写。主机清单对着源码逐个核过（2026-12-08）；以后接入新的主机，这里同步写
-                AboutRow("关于本应用",
-                    "SDGun 论坛的第三方客户端，不是官方应用，与 SDGun 及其运营方没有关联。" +
-                        "列表、帖子、消息等页面由应用自己绘制，通过论坛的官方接口读取和提交数据；" +
-                        "论坛的其它网页（个人空间、搜索等）和站内 H5 页面直接显示论坛网页。" +
-                        "按现状提供（AS IS），开发者不承担任何责任。代码由 AI 辅助编写，经人类审阅与验收。")
-                AboutRow("数据说明",
-                    "本应用没有自己的服务器，不收集、不上传任何数据；登录凭据只保存在本机。" +
-                        "应用会连接的主机：\n" +
-                        "· app.sdgun.com.cn、mag1.sdgun.net：论坛接口（列表、帖子、发帖与回复、用户、消息、资讯）\n" +
-                        "· bbs.sdgun.com.cn：论坛网页与帖子里的附件\n" +
-                        "· picapp.sdgun.net、sdgun.ymgames.com.cn：图片（图片地址由接口给出，也可能来自别的图床）\n" +
-                        "· uc.qbox.me、upload.qiniup.com：发帖、回复时上传图片和视频要经过七牛云\n" +
-                        "· api.github.com：只在你点「检查更新」时发一次不带任何信息的请求\n" +
-                        "「商城」（vmall.hhg365.cn）是官方的外链，交给系统浏览器打开，应用自己不连接它。" +
-                        "最近访问的板块、阅读记录、草稿只保存在本机，「清除缓存」不动它们。")
+                // 批 V1-b（审查报告 §二十八.4 第 6 条）：文案与关于页同一份（AboutCopy）——此前两处各写一套（「AI 辅助编写」对
+                // 「全部由 AI 编写」）。这里只放一句话的摘要，全文（主机清单那一长段）在关于页：第一版包把全文也搬到了这张卡上，
+                // 设置页最后一屏全是和关于页一字不差的字（2026-12-22 上机看页面读出来的）
+                AboutRow("关于本应用", AboutCopy.ABOUT_BRIEF)
+                AboutRow("数据说明", AboutCopy.DATA_BRIEF)
             }
         }
     }
@@ -471,6 +424,74 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
         }
     }
 }
+
+/** 滑杆样本用的那一段字：中文、英文、数字都有，行高跟着字号一起变才看得出效果 */
+internal const val FONT_SAMPLE_TEXT = "样本：水弹玩具的讨论 The quick brown fox 0123"
+
+/**
+ * 阅读字号的一根滑杆（批 V1-b，审查报告 §二十八.4 第 6 条）：标题与当前值一行、滑杆、一段随值变的样本；
+ * 不是 100% 时右下出「还原」。拖动只改本地态（[onDrag]），松手才取整落盘（[onCommit]）。
+ */
+@Composable
+private fun FontScaleSlider(
+    title: String,
+    note: String,
+    value: Float,
+    onDrag: (Float) -> Unit,
+    onCommit: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(modifier = Modifier.padding(vertical = 8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "${value.toInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        // C10：连续滑条（steps 的末端 tick 在满值时与拇指并成"杂线"），松手取整 10
+        Slider(
+            value = value,
+            onValueChange = onDrag,
+            onValueChangeFinished = { onCommit(snapTen(value)) },
+            valueRange = 100f..140f,
+        )
+        Text(
+            FONT_SAMPLE_TEXT,
+            fontSize = 16.sp * (value / 100f),
+            lineHeight = 24.sp * (value / 100f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (snapTen(value) != 100) {
+                TextButton(
+                    onClick = onReset,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("还原") }
+            }
+        }
+    }
+}
+
+/** 松手取整到 10（纯函数，JVM 可测）：与 2.7.0 之前两根滑杆各写一遍的式子同一个结果 */
+internal fun snapTen(v: Float): Int =
+    (v / 10f).let { it.toInt() + if (it % 1 >= 0.5f) 1 else 0 } * 10
 
 @Composable
 private fun SwitchRow(

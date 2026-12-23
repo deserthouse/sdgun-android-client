@@ -211,6 +211,19 @@ object GalleryBitmapLoader {
     }
 }
 
+/** 保存成功的提示（批 V1-b，审查报告 §二十八.4 第 8 条）：写明存的是第几张——翻着看的时候连着点保存，
+ *  只说「已保存到相册」分不清是哪一张；提示里排在前面的话不变（上机脚本按「已保存到相册」认）。只有一张时不带序号 */
+internal fun savedNote(index: Int, total: Int): String {
+    val base = "已保存到相册的「SDGun」文件夹"
+    return if (total <= 1 || index !in 1..total) base else "$base（第 $index 张，共 $total 张）"
+}
+
+/** 分享的那一份备好之后做什么（纯函数，JVM 可测）：查看器还开着 → 拉分享面板；
+ *  用户已经把查看器关了 → 不拉（拉了面板会压在帖子上，像凭空弹出来的），把备好的那一份删掉 */
+internal enum class ShareStep { OPEN_PANEL, DROP }
+
+internal fun afterStaged(viewerOpen: Boolean): ShareStep = if (viewerOpen) ShareStep.OPEN_PANEL else ShareStep.DROP
+
 @Composable
 fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
     // A-4（AD04 / AD05）：查看器统一看原图、走安全地址——已验证主机的明文地址升级为 HTTPS，去掉压缩参数。
@@ -221,11 +234,17 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
     }
     // 批 A2 / A-14：保存、分享。存和分享的都是原图的字节（解码出来的位图降过采样，不能存）。
     // 取字节、落盘都不挂在组合的协程上：用户点了保存又把查看器关掉，文件照样存完；回来更新提示时组合已经不在，写状态是空操作。
-    // 提示说的是「刚才那张」，不跟着页码走
+    // 提示说的是「刚才那张」，不跟着页码走；序号在点下去的那一刻记下（批 V1-b）
     val context = androidx.compose.ui.platform.LocalContext.current
     var exporting by remember { mutableStateOf(false) }
     var exportNote by remember { mutableStateOf<String?>(null) }
-    fun export(save: Boolean, url: String) {
+    // 批 V1-b：查看器还开着没有。取字节、落盘不挂在组合上，查看器关了它们照样做完——保存照旧存完，
+    // 分享则要看这个标记（见 [afterStaged]）
+    val viewerOpen = remember { mutableStateOf(true) }
+    DisposableEffect(Unit) {
+        onDispose { viewerOpen.value = false }
+    }
+    fun export(save: Boolean, url: String, index: Int) {
         if (exporting) return
         exporting = true
         exportNote = null
@@ -256,12 +275,17 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
                     ) { ok ->
                         exporting = false
                         if (!save && ok && staged != null) {
-                            context.startActivity(GalleryExport.shareIntent(GalleryExport.shareUri(context, staged!!), mime))
+                            when (afterStaged(viewerOpen.value)) {
+                                ShareStep.OPEN_PANEL -> context.startActivity(
+                                    GalleryExport.shareIntent(GalleryExport.shareUri(context, staged!!), mime),
+                                )
+                                ShareStep.DROP -> staged!!.delete()
+                            }
                         }
                         exportNote = when {
                             !ok && save -> "保存失败，请再试一次"
                             !ok && !save -> "打不开分享面板"
-                            save -> "已保存到相册的「SDGun」文件夹"
+                            save -> savedNote(index, urls.size)
                             else -> null
                         }
                     }
@@ -357,11 +381,11 @@ fun GalleryScreen(data: GalleryData, onClose: () -> Unit) {
             ) {
                 val light = androidx.compose.ui.graphics.Color(0xFFE6E9F2)
                 TextButton(
-                    onClick = { export(save = true, url = urls[pagerState.currentPage]) },
+                    onClick = { export(save = true, url = urls[pagerState.currentPage], index = pagerState.currentPage + 1) },
                     enabled = !exporting,
                 ) { Text("保存", color = light) }
                 TextButton(
-                    onClick = { export(save = false, url = urls[pagerState.currentPage]) },
+                    onClick = { export(save = false, url = urls[pagerState.currentPage], index = pagerState.currentPage + 1) },
                     enabled = !exporting,
                 ) { Text("分享", color = light) }
                 Spacer(Modifier.weight(1f))

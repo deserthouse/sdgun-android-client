@@ -37,7 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.deserthouse.sdgun.core.designsystem.PinnedRetryBanner
+import io.github.deserthouse.sdgun.core.designsystem.PinnedStaleNote
 import io.github.deserthouse.sdgun.core.image.RemoteImage
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.ProfileRepository
@@ -144,6 +144,16 @@ fun replyMeta(row: ProfileRepository.MyReplyRow): String =
     listOfNotNull(row.forumName?.takeIf { it.isNotBlank() }, row.timeText?.takeIf { it.isNotBlank() })
         .joinToString(" · ")
 
+/**
+ * 行的第二行（批 V1-b，纯函数，JVM 可测）：所回帖的标题在前，板块与日期跟在后面；哪一样没有就不写哪一样，都没有是空串。
+ * 原来的写法是「板块 · 日期」压在内容上面（overline）、所回帖单独在下面——内容不是第一行。
+ */
+fun replySecondLine(row: ProfileRepository.MyReplyRow): String =
+    listOfNotNull(
+        row.excerpt?.trim()?.takeIf { it.isNotEmpty() }?.let { "所回帖：$it" },
+        replyMeta(row).takeIf { it.isNotEmpty() },
+    ).joinToString("　")
+
 /** 合成夹具（调试包 profileFake=data）：第 1 页 5 条、第 2 页 3 条、再往后没有了。帖子编号用远离真实编号的 99 亿段，点到也不会打开真帖 */
 internal fun syntheticMyReplies(page: Int): List<ProfileRepository.MyReplyRow> = when (page) {
     1 -> listOf(
@@ -227,7 +237,8 @@ fun MyRepliesPage(
                     val rows = (state as? UiState.Data)?.value
                         ?: (state as UiState.Stale).stale
                     val staleMessage = (state as? UiState.Stale)?.error
-                    PinnedRetryBanner(message = staleMessage, onRetry = onLoadMore)
+                    // 旧回复还在，刷新没成功的提示是低强调的一条（批 V1-b 第 9 条）
+                    PinnedStaleNote(message = staleMessage, onRetry = onLoadMore)
                     LazyColumn(Modifier.fillMaxSize()) {
                         itemsIndexed(rows, key = { i, r -> "${r.tid}_${r.pid}_$i" }) { _, row ->
                             MyReplyRowView(row, onOpen)
@@ -266,9 +277,9 @@ private fun Center(text: String, button: String? = null, onClick: (() -> Unit)? 
 
 @Composable
 private fun MyReplyRowView(row: ProfileRepository.MyReplyRow, onOpen: (ProfileRepository.MyReplyRow) -> Unit) {
-    val meta = replyMeta(row)
+    // 批 V1-b（审查报告 §二十八.4 第 5 条）：回复的内容是第一行；板块与日期挪到第二行，和所回帖写在一起——
+    // 此前它们是压在内容上面的小字（overline），一行回复先看到的是「板块 · 日期」
     ListItem(
-        overlineContent = { if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.labelSmall) },
         headlineContent = {
             Text(
                 replyLine(row).ifEmpty { "（没有内容）" },
@@ -294,15 +305,13 @@ private fun MyReplyRowView(row: ProfileRepository.MyReplyRow, onOpen: (ProfileRe
                         }
                     }
                 }
-                row.excerpt?.let {
-                    Text(
-                        "所回帖：$it",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    replySecondLine(row),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         },
         modifier = Modifier.fillMaxWidth().clickable { onOpen(row) },

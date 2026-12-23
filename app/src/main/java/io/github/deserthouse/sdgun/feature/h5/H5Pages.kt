@@ -12,8 +12,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -120,6 +122,21 @@ fun ServicesPage(
                         )
                     },
                     supportingContent = { Text(e.subtitle) },
+                    // 批 V1-b（审查报告 §二十八.4 第 7 条）：三类各有一个结尾图标——应用内打开是「进入」、系统浏览器打开是「外开」、
+                    // 没开放是「锁」。原来只靠字淡一点和说明文字区分（[entryTrailing]）
+                    trailingContent = {
+                        val tail = entryTail(e.mode)
+                        Icon(
+                            when (tail) {
+                                EntryTail.ENTER -> Icons.AutoMirrored.Filled.ArrowRight
+                                EntryTail.EXTERNAL -> Icons.AutoMirrored.Filled.OpenInNew
+                                EntryTail.LOCKED -> Icons.Outlined.Lock
+                            },
+                            contentDescription = tail.label,
+                            tint = if (open) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(enabled = open) { onOpenEntry(e) },
@@ -128,6 +145,15 @@ fun ServicesPage(
             }
         }
     }
+}
+
+/** 服务目录里一行的结尾是哪一种（图标与读屏说明见 [EntryTail.label]）。纯函数，JVM 可测 */
+internal enum class EntryTail(val label: String) { ENTER("在应用内打开"), EXTERNAL("用系统浏览器打开"), LOCKED("还没开放") }
+
+internal fun entryTail(mode: H5Mode): EntryTail = when (mode) {
+    H5Mode.BRIDGED -> EntryTail.ENTER
+    H5Mode.EXTERNAL -> EntryTail.EXTERNAL
+    H5Mode.PLACEHOLDER -> EntryTail.LOCKED
 }
 
 /**

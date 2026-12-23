@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -106,6 +107,9 @@ fun ReplySheet(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
                     .navigationBarsPadding()
+                    // 批 V1-b（审查报告 §二十八.4 第 4 条）：键盘避让，跟在导航栏避让后面——键盘出来时表单的可滚区缩到
+                    // 键盘上方，工具行和发送按钮滚得到、点得着
+                    .imePadding()
                     .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -115,7 +119,8 @@ fun ReplySheet(
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { preview = !preview }, enabled = state !is MutationState.Submitting) {
+                    // 批 V1-b：切到预览时只留预览（工具行、@ 名单、表情面板、上传行都不画）；切回编辑时表情面板是收起的
+                    TextButton(onClick = { preview = !preview; showFaces = false }, enabled = state !is MutationState.Submitting) {
                         Text(if (preview) "返回编辑" else "预览")
                     }
                 }
@@ -132,50 +137,51 @@ fun ReplySheet(
                         placeholder = { Text("说点什么…（草稿自动保存）") },
                         enabled = state !is MutationState.Submitting,
                     )
-                }
-                // 工具行：@、表情、选图、选视频（回复里图片和视频只能选一种，所以选了一种另一种就置灰）
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (onShowUserPicker != null) {
-                        TextButton(onClick = { onShowUserPicker() }) {
-                            Text("@", style = MaterialTheme.typography.titleLarge)
+                    // 工具行：@、表情、选图、选视频（回复里图片和视频只能选一种，所以选了一种另一种就置灰）
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (onShowUserPicker != null) {
+                            TextButton(onClick = { onShowUserPicker() }) {
+                                Text("@", style = MaterialTheme.typography.titleLarge)
+                            }
                         }
-                    }
-                    TextButton(onClick = { showFaces = !showFaces }) {
-                        Text(if (showFaces) "收起表情" else "表情")
-                    }
-                    if (canPickMedia) {
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onPickImages, enabled = !hasVideo) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Text("选图")
+                        TextButton(onClick = { showFaces = !showFaces }) {
+                            Text(if (showFaces) "收起表情" else "表情")
                         }
-                        if (videoOpen) {
-                            TextButton(onClick = onPickVideo, enabled = !hasImage) {
+                        if (canPickMedia) {
+                            Spacer(Modifier.weight(1f))
+                            TextButton(onClick = onPickImages, enabled = !hasVideo) {
                                 Icon(Icons.Filled.Add, contentDescription = null)
-                                Text("选视频")
+                                Text("选图")
+                            }
+                            if (videoOpen) {
+                                TextButton(onClick = onPickVideo, enabled = !hasImage) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Text("选视频")
+                                }
                             }
                         }
                     }
-                }
-                // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
-                PostContent.liveMentions(text, pendingMentions).forEach { (_, name) ->
-                    Text(
-                        "@$name",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (showFaces) {
-                    SmileyPanel(onPick = { name ->
-                        content = insertAtCursor(content, Smilies.code(name))
-                        onDraftChange(content.text)
-                    })
-                }
-                if (uploadTasks.isNotEmpty()) {
-                    Text("图片与视频", style = MaterialTheme.typography.titleSmall)
-                }
-                uploadTasks.forEach { t ->
-                    UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
+                    // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
+                    PostContent.liveMentions(text, pendingMentions).forEach { (_, name) ->
+                        Text(
+                            "@$name",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (showFaces) {
+                        SmileyPanel(onPick = { name ->
+                            content = insertAtCursor(content, Smilies.code(name))
+                            onDraftChange(content.text)
+                        })
+                    }
+                    // 预览里附件是缩略图，不画任务行
+                    if (uploadTasks.isNotEmpty()) {
+                        Text("图片与视频", style = MaterialTheme.typography.titleSmall)
+                    }
+                    uploadTasks.forEach { t ->
+                        UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
+                    }
                 }
 
                 when (val s = state) {

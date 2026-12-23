@@ -24,6 +24,9 @@ internal fun messageGroupsFor(
         else -> null
     }
 
+/** 会话行尾的数量那一行字（纯函数，JVM 可测；批 V1-b）：只写数量；0 不写 */
+internal fun messageCountLabel(count: Int): String = if (count > 0) "$count 条" else ""
+
 /** 消息中心（G3 + U3-b）：组列表→会话详情入口 + 通知中心入口。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,24 +100,27 @@ fun MessagesPage(
                                     url = g.head, name = g.name, sizeDp = 40.dp, uid = g.uid,
                                 )
                             },
+                            // 批 V1-b（审查报告 §二十八.4 第 5 条）：名字加粗、放不下时省略；数量挪到行尾、只写一次——
+                            // 此前数量贴在名字后面是一枚红色的徽章，下一行又写一遍「N 条」。接口里 count 是未读数还是总数
+                            // 没有证实过（B1-6「真实未读位=凭据门挂账」），所以不再把它染成未读的红，名字也不按它变粗细
                             headlineContent = {
-                                // B1-6：未读感=加粗+尾部数字徽章（真实未读位=凭据门挂账）
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    g.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            },
+                            trailingContent = {
+                                if (g.count > 0) {
                                     Text(
-                                        g.name,
-                                        fontWeight = if (g.count > 0) FontWeight.SemiBold else null,
+                                        messageCountLabel(g.count),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    if (g.count > 0) {
-                                        androidx.compose.material3.BadgedBox(
-                                            badge = {
-                                                androidx.compose.material3.Badge { Text("${g.count}") }
-                                            },
-                                        ) { Spacer(Modifier.width(2.dp)) }
-                                    }
                                 }
                             },
-                            supportingContent = { Text("${g.count} 条") },
                             modifier = Modifier.clickableRow { onOpenGroup(g) },
                         )
                     }

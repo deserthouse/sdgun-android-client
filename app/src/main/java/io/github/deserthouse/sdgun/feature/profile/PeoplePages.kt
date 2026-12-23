@@ -55,12 +55,15 @@ import io.github.deserthouse.sdgun.data.repository.ProfileRepository
  * 对照官方清单打勾时被它误导过一次，已删。）
  */
 
+// 列表页的标题 = 「我的」页上打开它的那个入口的名字（PeopleScaffold 的 title 取 kind.title）。批 V1-b 收尾（发布轮 2 核发布说明时发现）：
+// 入口叫「关注」、页面标题写「关注中」；入口叫「访问过的用户」、页面标题写「浏览历史」（还容易被当成帖子的浏览记录）——两处改成与入口同名。
+// JVM 锁：BatchV1bTest「第5条」对每个带 kind 的入口断言 label == kind.title
 enum class PeopleKind(val title: String) {
     VISITORS("访客"),
-    HISTORY("浏览历史"),
+    HISTORY("访问过的用户"),
     FOLLOWS("关注"),
     FANS("粉丝"),
-    FOLLOWING("关注中"),
+    FOLLOWING("关注"),
 }
 
 data class PeoplePageData(val people: List<ProfileRepository.PersonItem>)
@@ -156,7 +159,7 @@ private fun syntheticPeople(kind: PeopleKind): List<ProfileRepository.PersonItem
         PeopleKind.HISTORY -> "浏览于 "
         PeopleKind.FOLLOWS -> "关注于 "
         PeopleKind.FANS -> "粉丝 "
-        PeopleKind.FOLLOWING -> "关注中 "
+        PeopleKind.FOLLOWING -> "关注于 "
     }
     return (1..4).map { i ->
         ProfileRepository.PersonItem(
@@ -439,13 +442,18 @@ fun UserProfilePage(
                 ) {
                     // A0-6：游客读不到接口里的资料（服务端拒绝），但论坛网页的公开个人空间游客看得到——给这条路
                     Text("登录后可查看完整资料", style = MaterialTheme.typography.bodyLarge)
-                    Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        onLogin?.let { login ->
-                            Button(onClick = login) { Text("去登录") }
-                        }
-                        onOpenWebProfile?.let { open ->
-                            Button(onClick = open) { Text("用网页版查看") }
-                        }
+                    // 批 V1-b（审查报告 §二十八.4 第 6 条）：原来两个都是实心按钮、一样重——主次分开：登录是主按钮，
+                    // 网页版是文字按钮，下面一行说明它能看到什么
+                    onLogin?.let { login ->
+                        Button(onClick = login, modifier = Modifier.padding(top = 16.dp)) { Text("去登录") }
+                    }
+                    onOpenWebProfile?.let { open ->
+                        TextButton(onClick = open, modifier = Modifier.padding(top = 4.dp)) { Text("用网页版查看") }
+                        Text(
+                            "不登录也能看：打开论坛网页版里公开的个人空间",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
 

@@ -77,6 +77,31 @@ internal fun activeTab(currentUrl: String, intendedTab: Int = 0): Int = when {
     else -> 0
 }
 
+/**
+ * 批 V1-b（审查报告 §二十八.4 第 7 条）：兼容壳顶栏的标题。原来写网页自己的标题（「损耗员 的资料」「卫星区」），和页面里
+ * 那一行重复；现在只标这一页是哪一类 +「· 网页」。认不出页面类型的（站方的杂项页）照旧用网页标题；标题也没有就写「SDGun 社区」。
+ * 纯函数，JVM 可测
+ */
+internal fun webShellTitle(url: String, pageTitle: String): String {
+    val u = url.substringBefore('#')
+    if (u.endsWith("sdgun.com.cn/")) return "SDGun 社区"       // 站点根地址（门户首页）：照旧写社区名
+    val kind = when {
+        u.contains("mod=viewthread") -> "帖子"
+        u.contains("mod=forumdisplay") -> "板块"
+        u.contains("mod=space") && u.contains("do=pm") -> "私信"
+        u.contains("mod=space") && Regex("[?&]uid=\\d+").containsMatchIn(u) -> "用户主页"
+        u.contains("mod=space") -> "个人中心"
+        // 导读是 mod=guide；forumlist=1 强制显示的是板块列表（论坛首页）——第一版包上机时把它写成了「论坛导读」，读图才看出来
+        u.contains("mod=guide") -> "论坛导读"
+        u.contains("search.php") || u.contains("mod=forumsearch") -> "搜索"
+        u.contains("member.php") -> "登录"
+        u.contains("portal.php") -> "门户"
+        u.contains("forumlist=1") || u.contains("mod=index") || (u.contains("forum.php") && !u.contains("mod=")) -> "论坛首页"
+        else -> return prettyTitle(pageTitle).ifBlank { "SDGun 社区" }
+    }
+    return "$kind · 网页"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -109,7 +134,7 @@ fun HomeScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            prettyTitle(state.title).ifBlank { "SDGun 社区" },
+                            webShellTitle(state.currentUrl, state.title),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

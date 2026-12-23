@@ -7,6 +7,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -143,17 +144,29 @@ fun SDGunTheme(
 // 正文级 typography 缩放（100~140%），与 WebView textZoom 分列两设置项；
 // v1.11.0 曾纯声明发布本功能，勘误后于 v2.0.0 兑现（WidthTierTest 同批回归锁）。
 
+/**
+ * 一档文字样式按阅读字号放大（纯函数，JVM 可测）。批 V1-b（审查报告 §二十八.4 第 9 条）：行高跟着同比放大——
+ * 此前只放大字号，140% 时正文是 22.4 / 24，汉字、英文、表情混排会挤在一起。没写行高的样式不替它补，照旧交给字体自己的行距。
+ */
+internal fun scaledForReading(style: androidx.compose.ui.text.TextStyle, f: Float): androidx.compose.ui.text.TextStyle =
+    style.copy(
+        fontSize = style.fontSize * f,
+        lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * f else style.lineHeight,
+    )
+
+/** 阅读字号下的整套排版（纯函数，JVM 可测）：正文三档与两档标题跟着放大，其余不动。[fontScalePct] 夹在 100 ~ 140 */
+internal fun readingTypography(base: Typography, fontScalePct: Int): Typography {
+    val f = (fontScalePct.coerceIn(100, 140)) / 100f
+    return base.copy(
+        bodyLarge = scaledForReading(base.bodyLarge, f),
+        bodyMedium = scaledForReading(base.bodyMedium, f),
+        bodySmall = scaledForReading(base.bodySmall, f),
+        titleMedium = scaledForReading(base.titleMedium, f),
+        titleSmall = scaledForReading(base.titleSmall, f),
+    )
+}
+
 @Composable
 fun ReadingTheme(fontScalePct: Int, content: @Composable () -> Unit) {
-    val f = (fontScalePct.coerceIn(100, 140)) / 100f
-    val t = MaterialTheme.typography
-    MaterialTheme(
-        typography = t.copy(
-            bodyLarge = t.bodyLarge.copy(fontSize = t.bodyLarge.fontSize * f),
-            bodyMedium = t.bodyMedium.copy(fontSize = t.bodyMedium.fontSize * f),
-            bodySmall = t.bodySmall.copy(fontSize = t.bodySmall.fontSize * f),
-            titleMedium = t.titleMedium.copy(fontSize = t.titleMedium.fontSize * f),
-            titleSmall = t.titleSmall.copy(fontSize = t.titleSmall.fontSize * f),
-        ),
-    ) { content() }
+    MaterialTheme(typography = readingTypography(MaterialTheme.typography, fontScalePct)) { content() }
 }

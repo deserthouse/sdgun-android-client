@@ -259,7 +259,11 @@ class Release263CompatTest {
             vm.listState)
         g.open()
         delay(20)
-        assertEquals("刷新没取到：按失败呈现，页面上有重试（不再是空态）", UiState.RetryableError("板块加载失败"), vm.listState)
+        // 批 V1-b（审查报告 §二十八.4 第 2、9 条，2026-12-22）：刷新没取到，那一句话留着，上面加一条「刷新失败」带重试
+        // （原来整页换成「板块加载失败」——重试还在，但「这个分类最近没有帖子」和「查看全部分类」都没了）
+        val stale = vm.listState as UiState.Stale<BoardListRepository.PageResult>
+        assertEquals("刷新没取到：还是空态那张脸的数据", BoardListRepository.PageResult(emptyList(), 1, 1, emptyHint = "这个分类最近没有帖子"), stale.stale)
+        assertEquals("刷新失败，可重试", stale.error)
         answer = oneRow()
         vm.refresh(1)
         delay(20)

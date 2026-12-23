@@ -24,7 +24,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * A3-5/X5-2：关于页（版本+数据源+AI 披露+许可）。
+ * 关于的文案只维护这一份（批 V1-b，审查报告 §二十八.4 第 6 条）：关于页与设置页的「关于」卡都从这里取——
+ * 此前两处各写一套，设置页写「AI 辅助编写」、关于页写「全部由 AI 编写」；设置页写「不上传任何数据」，同页又列着用户主动上传要经过的主机。
+ * 主机清单对着源码逐个核过（2026-12-08）；以后接入新的主机，这里同步写。
+ */
+internal object AboutCopy {
+    /** AI 使用声明 */
+    const val AI_STATEMENT =
+        "本客户端的代码全部由 AI 编写，人类负责需求提出、方案审批与验收。本项目不含任何人类编写的代码成分。"
+
+    /** 关于本应用（不含 AI 那一句，见 [AI_STATEMENT]）。原来这页另有一张「数据源」卡，说的是同一件事——并了进来 */
+    const val ABOUT_APP =
+        "SDGun 论坛的第三方客户端，不是官方应用，与 SDGun 及其运营方没有关联。" +
+            "列表、帖子、消息等页面由应用自己绘制，通过论坛的官方接口读取和提交数据——登录、发帖、回复、点赞与官方 App " +
+            "用的是同一套接口，只在你主动操作时发出；" +
+            "论坛的其它网页（个人空间、搜索等）和站内 H5 页面直接显示论坛网页。" +
+            "按现状提供（AS IS），开发者不承担任何责任。"
+
+    /** 数据说明：应用自己不收集；用户主动发的内容直接交给论坛 */
+    const val DATA_NOTE =
+        "本应用没有自己的服务器，自己不收集、不主动上传任何数据；登录凭据只保存在本机。" +
+            "你主动发帖、回复、点赞、上传时，内容直接提交给论坛（图片和视频经七牛云转存）。" +
+            "应用会连接的主机：\n" +
+            "· app.sdgun.com.cn、mag1.sdgun.net：论坛接口（列表、帖子、发帖与回复、用户、消息、资讯）\n" +
+            "· bbs.sdgun.com.cn：论坛网页与帖子里的附件\n" +
+            "· picapp.sdgun.net、sdgun.ymgames.com.cn：图片（图片地址由接口给出，也可能来自别的图床）\n" +
+            "· uc.qbox.me、upload.qiniup.com：发帖、回复时上传图片和视频要经过七牛云\n" +
+            "· api.github.com：只在你点「检查更新」时发一次不带任何信息的请求\n" +
+            "「商城」（vmall.hhg365.cn）是官方的外链，交给系统浏览器打开，应用自己不连接它。" +
+            "最近访问的板块、阅读记录、草稿只保存在本机，「清缓存」不动它们。"
+
+    /** 设置页「关于」卡里的两句：全文在关于页。第一版包把全文也搬到了设置卡上，同一句话在两处各印一遍（2026-12-22 上机看页面） */
+    const val ABOUT_BRIEF = "第三方客户端，不是官方应用。数据怎么走、开源许可见「关于此客户端」。"
+    const val DATA_BRIEF = "没有自己的服务器，不收集、不主动上传数据。会连接的主机清单见「关于此客户端」。"
+}
+
+/**
+ * A3-5/X5-2：关于页（版本 + AI 使用声明 + 关于本应用 + 数据说明 + 许可）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,26 +99,27 @@ fun AboutPage(
             )
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
+            // 「数据源」那张卡（「本客户端通过 SDGun 社区官方接口读取内容，不是官方出品……」）2026-12-22 并进「关于本应用」：
+            // 两张卡说的是同一件事，批 A2 / A-13 改过的那句「只在你主动操作时发出」保留在那里
             Card {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("数据源", style = MaterialTheme.typography.titleSmall)
-                    // 批 A2 / A-13：此前写着「不修改服务器数据」，早已不是现状（发帖、回复都在走官方接口）
-                    Text(
-                        "本客户端通过 SDGun 社区官方接口读取内容，不是官方出品。\n" +
-                            "登录、发帖、回复、点赞等操作与官方 App 使用相同的接口，只在你主动操作时发出。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("AI 使用声明", style = MaterialTheme.typography.titleSmall)
+                    Text(AboutCopy.AI_STATEMENT, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            // 批 V1-b：这两段原来只在设置页的「关于」卡里；全文收进 AboutCopy 放在这里，设置页只留一句话的摘要
+            Card {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("关于本应用", style = MaterialTheme.typography.titleSmall)
+                    Text(AboutCopy.ABOUT_APP, style = MaterialTheme.typography.bodySmall)
                 }
             }
 
             Card {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("AI 使用声明", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "本客户端的代码部分全部由 AI 编写，人类负责需求提出、方案审批与验收。\n" +
-                            "本项目不含任何人类编写的代码成分。",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    Text("数据说明", style = MaterialTheme.typography.titleSmall)
+                    Text(AboutCopy.DATA_NOTE, style = MaterialTheme.typography.bodySmall)
                 }
             }
 

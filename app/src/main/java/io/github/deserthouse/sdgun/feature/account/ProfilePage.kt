@@ -143,47 +143,32 @@ fun ProfilePage(
                 // U3-b 功能入口行（F18/19）：导航入口不依赖资料加载态（资料失败时仍可达）
                 if (onOpenPeople != null) {
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                    // A-11：我的回复（点一行进帖子并定位到那条回复）
-                    ListItem(
-                        headlineContent = { Text("我的回复") },
-                        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenReplies),
-                    )
-                    // A31-S05 澄清：HISTORY 实为「访问过的用户」（myViewUser），本地帖历史另列
-                    PeopleKind.entries.forEach { kind ->
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    if (kind == PeopleKind.HISTORY) "访问过的用户" else kind.title,
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable { onOpenPeople(kind) },
+                    // 批 V1-b（审查报告 §二十八.4 第 5 条）：入口分「活动 / 关系 / 账户」三组，每组一个分组标题——
+                    // 此前八项平铺成一列，个人说明和下面的入口连在一起（分组见 [profileGroups]）
+                    val showWebSession = webSessionUrl != null && onOpenWebSession != null
+                    profileGroups(showWebSession).forEach { group ->
+                        Text(
+                            group.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
                         )
-                    }
-                    ListItem(
-                        headlineContent = { Text("最近浏览") },   // 批 4R-c：与游客的入口、这一页的标题同一个名字（原「帖子历史」）
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(onClick = onOpenLocalHistory),
-                    )
-                    ListItem(
-                        headlineContent = { Text("收藏") },
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(onClick = onOpenCollect),
-                    )
-                    // U3-c（F23~27）：H5 服务入口（配置驱动；商城外开/发现附近占位）
-                    ListItem(
-                        headlineContent = { Text("社区服务") },
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(onClick = onOpenServices),
-                    )
-                    // A5-2：网页会话同步（手动——用户显式点按才触发；桥 URL 一次性，
-                    // 经 WebView 加载完成 Cookie 同步；不自动触发=红线）
-                    if (webSessionUrl != null && onOpenWebSession != null) {
-                        ListItem(
-                            headlineContent = { Text("同步网页会话（发帖页免重复登录）") },
-                            modifier = Modifier.fillMaxWidth()
-                                .clickable(enabled = true) { onOpenWebSession.invoke(webSessionUrl) },
-                        )
+                        group.entries.forEach { entry ->
+                            ListItem(
+                                headlineContent = { Text(entry.label) },
+                                supportingContent = if (entry == ProfileEntry.LOCAL_HISTORY) ({ Text(LOCAL_HISTORY_NOTE) }) else null,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    when (entry) {
+                                        ProfileEntry.REPLIES -> onOpenReplies()
+                                        ProfileEntry.COLLECT -> onOpenCollect()
+                                        ProfileEntry.LOCAL_HISTORY -> onOpenLocalHistory()
+                                        ProfileEntry.SERVICES -> onOpenServices()
+                                        ProfileEntry.WEB_SESSION -> onOpenWebSession?.invoke(webSessionUrl ?: "")
+                                        else -> entry.kind?.let(onOpenPeople)
+                                    }
+                                },
+                            )
+                        }
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 }
@@ -197,6 +182,43 @@ fun ProfilePage(
         }
     }
 }
+
+/** 「我的」页的入口（纯函数，JVM 可测；批 V1-b）：[kind] 非空的是几个人的列表页（路由 profile/people/<kind>?uid=…） */
+internal enum class ProfileEntry(val label: String, val kind: PeopleKind? = null) {
+    REPLIES("我的回复"),
+    COLLECT("收藏"),
+    LOCAL_HISTORY("最近浏览"),
+    FANS("粉丝", PeopleKind.FANS),
+    /** 我关注的人。两个关注入口只留这一个，见 [profileGroups] */
+    FOLLOWS("关注", PeopleKind.FOLLOWING),
+    VISITORS("访客", PeopleKind.VISITORS),
+    VIEWED("访问过的用户", PeopleKind.HISTORY),
+    SERVICES("社区服务"),
+    WEB_SESSION("同步网页会话（发帖页免重复登录）"),
+}
+
+internal data class ProfileGroup(val title: String, val entries: List<ProfileEntry>)
+
+/** 「最近浏览」行下面的小字：这一份只在本机 */
+internal const val LOCAL_HISTORY_NOTE = "仅本机：只记在这台设备上"
+
+/**
+ * 「我的」页入口的分组（纯函数，JVM 可测）：活动（我的回复 / 收藏 / 最近浏览）、关系（粉丝 / 关注 / 访客 / 访问过的用户）、
+ * 账户（社区服务，有同步桥时加网页会话）。退出登录不在组里，单独放在最下面。
+ *
+ * 「关注」的两个入口（2026-12-22 核清，对照官方 App 的拆解源码）：原来「关注」走 v5 的 myFollowUserList——官方拿它喂
+ * 「关注」的信息流（FreedsFollowFragment）；「关注中」走 v3 的 userFollowList——官方的关注列表页（FollowsActivity，看别人的
+ * 资料页也是它，行里带互关标记）。两个都是「我关注的人」。这里只留列表页那一个（PeopleKind.FOLLOWING），名字用官方的「关注」；
+ * v5 那一路的页路由还在（profile/people/FOLLOWS），只是「我的」页不再单列。
+ */
+internal fun profileGroups(webSession: Boolean): List<ProfileGroup> = listOf(
+    ProfileGroup("活动", listOf(ProfileEntry.REPLIES, ProfileEntry.COLLECT, ProfileEntry.LOCAL_HISTORY)),
+    ProfileGroup("关系", listOf(ProfileEntry.FANS, ProfileEntry.FOLLOWS, ProfileEntry.VISITORS, ProfileEntry.VIEWED)),
+    ProfileGroup(
+        "账户",
+        listOf(ProfileEntry.SERVICES) + if (webSession) listOf(ProfileEntry.WEB_SESSION) else emptyList(),
+    ),
+)
 
 /** 一条结果说明：左边一句话，右边「知道了」 */
 @Composable
