@@ -337,7 +337,7 @@ fun PostImage(url: String, onClick: () -> Unit) {
         val placeholder = Modifier
             .fillMaxWidth()
             .aspectRatio(3f)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(MaterialTheme.shapes.extraSmall)
             .background(MaterialTheme.colorScheme.surfaceVariant)
         when {
             bmp != null -> {
@@ -567,7 +567,7 @@ fun FloorCard(
         floor.quoteAuthor?.let { qa ->
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(io.github.deserthouse.sdgun.core.designsystem.SdShape.thumb)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .padding(8.dp)
                     .let { m ->
@@ -618,10 +618,12 @@ fun FloorCard(
             Spacer(Modifier.weight(1f))
             // G4 点赞：乐观 +1（失败/待确认回退由路由层管理 applaudedIds）
             val count = floor.applaudCount?.let { if (applauded) it + 1 else it }
-            // R5（SdEmphasizedSpring 消费）：点赞翻转触发 scale 弹跳（M3E expressive）
+            // R5：点赞翻转触发 scale 弹跳——用户直接触发的反馈才用弹簧（批 V2，审查报告 §三十四 34.2 表 4：
+            // 系统动画关着时直接切到终态）
             val applaudScale by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (applauded) 1f else 0.92f,
-                animationSpec = io.github.deserthouse.sdgun.core.designsystem.SdEmphasizedSpring,
+                animationSpec = io.github.deserthouse.sdgun.core.designsystem.SdMotion.userTriggered(
+                    io.github.deserthouse.sdgun.core.designsystem.animationsEnabled()),
                 label = "applaudScale",
             )
             TextButton(

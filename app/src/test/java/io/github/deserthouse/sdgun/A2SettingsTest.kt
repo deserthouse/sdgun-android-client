@@ -108,7 +108,8 @@ class A2SettingsTest {
         }
         listOf(File("src/main/java"), File("src/main/res"), File("src/main/assets")).forEach { read(it) }
         // 模式里的命名空间不是主机；github.com 是「去下载」交给浏览器打开发布页的地址，应用自己不连接
-        val notConnected = setOf("schemas.android.com", "www.w3.org", "github.com")
+        // www.example.com 是设计样本页里外链对话框的样本地址（批 V2）：只画在对话框里，应用不连接
+        val notConnected = setOf("schemas.android.com", "www.w3.org", "github.com", "www.example.com")
         // 两处写主机的地方：源码与资源里带协议前缀的地址；网络安全配置里逐个放行明文的主机（那里不带协议前缀）
         val inCode = (
             Regex("""https?://([A-Za-z0-9.-]+)""").findAll(text).map { it.groupValues[1] } +

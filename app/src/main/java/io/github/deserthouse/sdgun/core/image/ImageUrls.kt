@@ -77,6 +77,9 @@ private const val UCENTER_AVATAR = "https://bbs.sdgun.com.cn/uc_server/avatar.ph
  * 聚焦里四个板块频道的条目只带 user_id、不带头像和昵称，靠它才有头像。
  */
 fun avatarUrlFor(raw: String?, uid: Long): String? {
+    // 调试包的设计样本页：本地的色块原样过去，不按用户编号去换真头像（2026-12-24 读样本页的截图读出来的——
+    // 样本卡片的作者编号是 1，这里照样去论坛头像接口换了一张真图，样本页「不出网」的约定被破了）
+    if (raw != null && raw.startsWith(SampleImages.SCHEME)) return raw
     normalizeImageUrl(raw)?.let { return it }
     return if (uid > 0) UCENTER_AVATAR.format(uid) else null
 }

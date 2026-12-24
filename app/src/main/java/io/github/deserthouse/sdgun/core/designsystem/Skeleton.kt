@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +34,8 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 private fun Modifier.pulse(): Modifier {
+    // 系统动画关着（批 V2，审查报告 §三十四 34.2 表 4）：不脉动，停在中间一档亮度
+    if (!animationsEnabled()) return alpha(0.55f)
     val t = rememberInfiniteTransition(label = "skeleton")
     val a by t.animateFloat(
         initialValue = 0.35f,
@@ -50,7 +51,7 @@ private fun Bone(modifier: Modifier) {
     Box(
         modifier
             .pulse()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(SdShape.thumb)
             .background(MaterialTheme.colorScheme.surfaceVariant),
     )
 }

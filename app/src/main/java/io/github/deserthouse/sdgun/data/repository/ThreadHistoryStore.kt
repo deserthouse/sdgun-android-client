@@ -101,6 +101,23 @@ object ThreadHistoryStore {
         kv.put(key, toJson(fromJson(kv.get(key) ?: "[]").filter { it.tid != tid }))
     }
 
+    /**
+     * 撤销一次移除（批 V2，审查报告 §三十四 34.3 A8）：把 [entry] 按它原来的时间写回 [existing]——列表还是最新在前，
+     * 撤销之后与移除之前逐条相同。这一条已经在列表里了（连点两下撤销）就不动。
+     */
+    fun restoreEntry(existing: List<Entry>, entry: Entry): List<Entry> {
+        if (existing.any { it.tid == entry.tid }) return existing
+        val at = existing.indexOfFirst { it.at <= entry.at }
+        val back = if (at < 0) existing + entry else existing.subList(0, at) + entry + existing.subList(at, existing.size)
+        return back.take(MAX)
+    }
+
+    fun restore(kv: KV, uid: Long, entry: Entry) {
+        claimLegacy(kv, uid)
+        val key = keyFor(uid)
+        kv.put(key, toJson(restoreEntry(fromJson(kv.get(key) ?: "[]"), entry)))
+    }
+
 // ── Context 便捷函数（装机侧）──
 private const val FILE = "sdgun_prefs"
 
@@ -123,4 +140,7 @@ private const val FILE = "sdgun_prefs"
     fun load(context: android.content.Context, uid: Long): List<Entry> = load(PrefsKV(context), uid)
 
     fun remove(context: android.content.Context, uid: Long, tid: Long) = remove(PrefsKV(context), uid, tid)
+
+    /** 撤销一次移除：把这一条按原来的时间写回去（[uid] = 这一份是谁的；账号编号，0 = 游客） */
+    fun restore(context: android.content.Context, uid: Long, entry: Entry) = restore(PrefsKV(context), uid, entry)
 }

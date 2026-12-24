@@ -192,8 +192,9 @@ fun BoardPage(
             if (onPostThread != null) {
                 AnimatedVisibility(
                     visible = !fabHidden && listHasContent,
-                    enter = scaleIn() + fadeIn(),
-                    exit = scaleOut() + fadeOut(),
+                    // 批 V2（审查报告 §三十四 34.2 表 4）：进出的规格经 SdMotion——系统动画关了直接切到终态
+                    enter = scaleIn(io.github.deserthouse.sdgun.core.designsystem.sdStateSpec()) + fadeIn(io.github.deserthouse.sdgun.core.designsystem.sdStateSpec()),
+                    exit = scaleOut(io.github.deserthouse.sdgun.core.designsystem.sdStateSpec()) + fadeOut(io.github.deserthouse.sdgun.core.designsystem.sdStateSpec()),
                 ) {
                     androidx.compose.material3.ExtendedFloatingActionButton(
                         onClick = onPostThread,
@@ -644,31 +645,15 @@ private fun ThreadRowItem(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            // meta 独立一行（阅读语义去重：N 阅读）
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.authorName?.let {
-                    // A0-6：作者名可点，进作者资料页
-                    Text(it, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = authorId > 0) { onOpenAuthor(authorId) })
-                }
-                row.replyCount?.let {
-                    Text("回复 $it", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                row.viewCount?.let {
-                    // 服务端 click 字段可能已含「阅读」后缀（如"3.4万阅读"）——避免重复
-                    val text = if (it.contains("阅读")) it else "$it 阅读"
-                    Text(text, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                row.lastReplyTime?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
+            // meta 独立一行（阅读语义去重：N 阅读）。批 V2（A4，审查报告 §三十四 34.3）：作者占剩余宽度、其余整段放不下才挪到下一行（ThreadMetaLine）
+            ThreadMetaLine(
+                authorName = row.authorName,
+                authorId = authorId,
+                onOpenAuthor = onOpenAuthor,
+                replyCount = row.replyCount,
+                viewCount = row.viewCount,
+                lastReplyTime = row.lastReplyTime,
+            )
         }
     }
 }

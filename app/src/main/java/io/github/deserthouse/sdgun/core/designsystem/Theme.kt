@@ -24,7 +24,8 @@ import androidx.compose.ui.unit.dp
  * 色彩：Android 12+ 默认跟随 Material You 动态取色；
  *      关闭时回退品牌色板——从官方资产实证取样（2026-09-30）：触屏版头栏红 #E24444 系、
  *      官方 App 启动页深红（遮罩校正后 ≈#B00000 系）、深色基因 #111111。
- * 形状：M3E 风格的大圆角体系（卡片 20dp / 中组件 16dp / 控件全胶囊）。
+ * 形状：M3 的五档（8 / 12 / 16 / 20 / 28 dp，卡片用 12）；按位置定的形状（连组、图片格、小图）与角色见 [SdShape]，
+ *      动效规格见 [SdMotion]（批 V2，审查报告 §三十四）。
  * 网页层：同一组色值经 [io.github.deserthouse.sdgun.web.ThemeInjector.variableCss] 注入触屏版，
  *        原生与内容共用一套设计令牌。
  */
@@ -94,12 +95,7 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF363333),
 )
 
-/** M3E 大圆角形状令牌 */
-/** B1-9：M3E 动效 token——组件交互统一 spring（expressive 减速曲线感） */
-val SdEmphasizedSpring = androidx.compose.animation.core.spring<Float>(
-    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-    stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-)
+/** M3 的五档形状（卡片用 small = 12 dp）。连组、图片格、小图这些角色在 [SdShape]；动效规格在 [SdMotion] */
 
 /** B1-9：正文排版微调（行高放宽/标题加重）——M3E 排版层级从默认抬一档 */
 private val SdTypography = Typography(
@@ -170,3 +166,11 @@ internal fun readingTypography(base: Typography, fontScalePct: Int): Typography 
 fun ReadingTheme(fontScalePct: Int, content: @Composable () -> Unit) {
     MaterialTheme(typography = readingTypography(MaterialTheme.typography, fontScalePct)) { content() }
 }
+
+/**
+ * 字号里 M3 没有档位的几处（批 V2，审查报告 §三十四 34.2 表 3）。从 `MaterialTheme.typography` 的同一族派生——
+ * 跟着字体与阅读字号走，不是另起一套。
+ */
+val Typography.groupTitle: androidx.compose.ui.text.TextStyle
+    @Composable get() = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+/** 分组标题：18 / 24 半粗（原 titleMedium 16 / 24）。用法 `MaterialTheme.typography.groupTitle` */

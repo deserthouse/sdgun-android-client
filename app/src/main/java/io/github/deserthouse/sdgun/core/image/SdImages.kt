@@ -291,6 +291,11 @@ fun RemoteImage(
     retryLabel: Boolean = false,
     fallback: @Composable () -> Unit,
 ) {
+    // 调试包的设计样本页（批 V2 T0，审查报告 §三十四 34.7）：地址以 sample:// 开头的图是本地的色块，不出网、不进缓存
+    if (SampleImages.isSample(url)) {
+        Box(modifier.clip(shape).background(SampleImages.colorFor(url!!)))
+        return
+    }
     var bmp by remember(url, maxEdge) { mutableStateOf(SdImages.peek(url, maxEdge)) }
     var failed by remember(url, maxEdge) { mutableStateOf(false) }
     var attempt by remember(url, maxEdge) { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -392,4 +397,28 @@ internal fun avatarLetter(name: String?): String {
         i++
     }
     return "?"
+}
+
+/**
+ * 调试包的设计样本页用的图（批 V2 T0，审查报告 §三十四 34.7）：地址以 [SCHEME] 开头的不出网，画一块按地址定下的颜色。
+ * 只有调试包认——正式包里这种地址走普通的取图。颜色是纯函数，JVM 可测。
+ */
+object SampleImages {
+    const val SCHEME = "sample://"
+
+    private val PALETTE = listOf(
+        0xFFB35C6A, 0xFF5C8A6A, 0xFF5F7DB3, 0xFFB0894A,
+        0xFF8A6AB3, 0xFF4A9AA6, 0xFFA65F86, 0xFF7A8A4A,
+    )
+
+    fun isSample(url: String?): Boolean =
+        io.github.deserthouse.sdgun.BuildConfig.DEBUG && url != null && url.startsWith(SCHEME)
+
+    /** 颜色按地址最后一段定：是数字就按数字，不是就按整段的散列；同一个地址永远是同一块颜色 */
+    fun colorFor(url: String): Color {
+        require(url.startsWith(SCHEME)) { "not a sample address: $url" }
+        val last = url.trimEnd('/').substringAfterLast('/')
+        val n = last.toIntOrNull() ?: (url.hashCode() and Int.MAX_VALUE)
+        return Color(PALETTE[((n % PALETTE.size) + PALETTE.size) % PALETTE.size])
+    }
 }

@@ -336,7 +336,7 @@ class PostContentTest {
         val info = io.github.deserthouse.sdgun.feature.thread.SYNTHETIC_POST_INFO
         assertEquals(listOf(9001 to "（合成）评测", 9002 to "（合成）求购"), info.types)
         assertTrue(info.typeRequire)
-        assertEquals("（合成）本版只收成品，请勿发布半成品。", info.publishTips)
+        assertEquals("（合成）本版只收成品，请勿发布半成品。\n发之前先搜一搜：有人问过的问题写在置顶索引里。", info.publishTips)
         // 「必选分类」是表单页按 type_require 把关的（上机走查核对）；表单本身只管带了分类就进参数
         val base = io.github.deserthouse.sdgun.feature.thread.ThreadPostForm("t", "c", 153, circleId = 162)
         assertNull(base.validate())

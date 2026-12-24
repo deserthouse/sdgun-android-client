@@ -48,11 +48,19 @@ import kotlinx.coroutines.withContext
  * 表情面板（A-12）：常用 18 个一行，内置 92 个八列网格。点一个，把 `{:名字:}` 交给 [onPick]（调用方插到光标处）。
  * 图直接取站方的表情图片，和帖子里渲染出来的是同一批文件。
  */
+/** 面板里网格之外的部分有多高（上下留白、两行小标题、常用那一行）——调用方拿面板的高度减它，剩下的给网格 */
+internal val SMILEY_PANEL_FIXED_HEIGHT = 100.dp
+
 @Composable
-fun SmileyPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+fun SmileyPanel(
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    /** 「全部」那一块网格的高度（批 V2：面板固定画在输入区里，高度取键盘的高度，网格跟着长） */
+    gridHeight: Dp = 216.dp,
+) {
     Column(
         modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), MaterialTheme.shapes.extraSmall)
             .padding(vertical = 6.dp),
     ) {
         PanelHeading("常用", PaddingValues(horizontal = 12.dp))
@@ -60,10 +68,11 @@ fun SmileyPanel(onPick: (String) -> Unit, modifier: Modifier = Modifier) {
             items(Smilies.COMMON, key = { "c_${it.first}" }) { (name, _) -> SmileyCell(name, onPick) }
         }
         PanelHeading("全部", PaddingValues(horizontal = 12.dp, vertical = 4.dp))
-        // 固定高度的网格：面板在可滚动的表单里自己滚，不会把发布钮顶出屏幕
+        // 固定高度的网格：面板在可滚动的表单里自己滚，不会把发布钮顶出屏幕；
+        // 批 V2 起面板固定画在表单与工具条之间，高度取键盘的高度——网格的高度由调用方给（默认还是 216）
         LazyVerticalGrid(
             columns = GridCells.Fixed(8),
-            modifier = Modifier.fillMaxWidth().height(216.dp),
+            modifier = Modifier.fillMaxWidth().height(gridHeight),
             contentPadding = PaddingValues(horizontal = 4.dp),
         ) {
             gridItems(Smilies.BUILT_IN, key = { "b_$it" }) { name -> SmileyCell(name, onPick) }
@@ -159,7 +168,7 @@ fun LocalThumb(
     }
     val b = bmp
     Box(
-        modifier.size(size).clip(RoundedCornerShape(6.dp))
+        modifier.size(size).clip(io.github.deserthouse.sdgun.core.designsystem.SdShape.thumb)
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {

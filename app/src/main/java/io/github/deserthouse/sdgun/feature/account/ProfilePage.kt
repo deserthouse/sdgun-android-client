@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
@@ -98,7 +97,7 @@ fun ProfilePage(
                             // A-11：签名——点这一行改（没有签名时写「未设置」）
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(MaterialTheme.shapes.extraSmall)
                                     .clickable(onClick = onEditSign)
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -150,7 +149,8 @@ fun ProfilePage(
                         Text(
                             group.title,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            // 分组标题不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 2.dp),
                         )
                         group.entries.forEach { entry ->
@@ -224,7 +224,7 @@ internal fun profileGroups(webSession: Boolean): List<ProfileGroup> = listOf(
 @Composable
 private fun NoticeCard(text: String, onDismiss: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(MaterialTheme.shapes.extraSmall)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

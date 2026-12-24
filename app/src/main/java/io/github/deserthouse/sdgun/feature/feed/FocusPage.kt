@@ -1,9 +1,21 @@
 package io.github.deserthouse.sdgun.feature.feed
 
+import androidx.compose.animation.core.animate
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +39,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.collectAsState
@@ -59,9 +73,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.core.designsystem.B1PullToRefresh
+import io.github.deserthouse.sdgun.core.designsystem.SdShape
 import io.github.deserthouse.sdgun.data.repository.NewsItem
 import io.github.deserthouse.sdgun.feature.thread.sampleSize
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 /**
  * 聚焦页（G2-A02）：页签 + 内容流。
@@ -95,6 +111,8 @@ fun FocusPage(
     appendError: String? = null,
     /** 首页被整个换掉的次数（FocusViewModel.Status.firstPageGen）：停在最上面时，换了首页就从新的第一张卡看 */
     firstPageGen: Int = 0,
+    /** 批 V2（A2）：页签行收尽了没有（收尽时顶栏标题换成页签名 · 分类名，见 [focusShellTitle]）。函数类型参数不放末尾 */
+    onCollapsedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // A24-04/R2：每频道独立滚动位置——keyed 子组合件承载（频道切换即切换组合节点，
@@ -109,6 +127,7 @@ fun FocusPage(
             listState = listStates?.get(currentChannel),
             refreshing = refreshing, appendError = appendError,
             firstPageGen = firstPageGen,
+            onCollapsedChange = onCollapsedChange,
             modifier = modifier,
         )
     }
@@ -133,6 +152,7 @@ private fun FocusFeed(
     refreshing: Boolean = false,
     appendError: String? = null,
     firstPageGen: Int = 0,
+    onCollapsedChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // 调用方没给（预览 / 旧调用点）时自持一个
@@ -151,32 +171,74 @@ private fun FocusFeed(
     ) { padding ->
         // B0-1（V1 修复）：Scaffold content 是 Box——旧写法 Column(频道条) 与 when(内容)
         // 是兄弟节点互相叠放，fillMaxSize 的内容层把频道条盖死。改单列纵排。
-        Column(Modifier.padding(padding).fillMaxSize()) {
+        // 批 V2（A2，审查报告 §三十四 34.3）：页签行随滚动收起、跟手。收了多少记在这里——不存、不进返回栈：
+        // 从子页回来、换页签、换分类都是放开的（FocusFeed 按 key(currentChannel) 重建）
+        val density = LocalDensity.current
+        var headerFull by remember { mutableIntStateOf(0) }
+        var collapsed by remember { mutableIntStateOf(0) }
+        val settleSpec = io.github.deserthouse.sdgun.core.designsystem.sdStateSpec<Float>()
+        val connection = remember(settleSpec) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    // 列表（与它里面的下拉刷新）拿到之前先过这里：手指往上走先收、往下走先放，页签行吃不完的才轮到列表
+                    val eaten = collapseConsume(collapsed.toFloat(), available.y, headerFull.toFloat())
+                    if (eaten != 0f) collapsed = (collapsed - eaten).roundToInt().coerceIn(0, headerFull)
+                    return Offset(0f, eaten)
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    // 抬手时收了一半：落到近的那一头（系统动画关了就直接到位）
+                    if (collapsed > 0 && collapsed < headerFull) {
+                        val target = if (collapsed * 2 >= headerFull) headerFull else 0
+                        animate(collapsed.toFloat(), target.toFloat(), animationSpec = settleSpec) { value, _ -> collapsed = value.roundToInt() }
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+        val headerDp = with(density) { (headerFull - collapsed).toDp() }
+        LaunchedEffect(collapsed, headerFull) { onCollapsedChange(headerFull > 0 && collapsed >= headerFull) }
+        DisposableEffect(Unit) { onDispose { onCollapsedChange(false) } }
+        Column(Modifier.padding(padding).fillMaxSize().nestedScroll(connection)) {
             // R0-4（A31-S08）：inset 所有权归 TabShell（content 消费完整 padding）——
             // B0-1 的逐页 statusBarsPadding 属掩盖性修复，撤除防双倍留白
             // 批 4：一级页签（官方首页的四个）在上；带分类的页签在它下面再一行，单列表的页签没有第二行
             val feeds = channels.filter { it.tab == currentChannel.tab }
-            ChannelBar(
-                labels = tabs.map { it.label }, selectedIdx = tabs.indexOf(currentTab),
-                emphasized = true, tag = "focus_tab", onSelect = { i -> tabs.getOrNull(i)?.let(onTabSelect) },
-            )
-            if (feeds.size > 1) {
-                ChannelBar(
-                    labels = feeds.map { it.label }, selectedIdx = feeds.indexOf(currentChannel),
-                    emphasized = false, tag = "focus_feed", onSelect = { i -> feeds.getOrNull(i)?.let(onChannelSelect) },
-                )
+            // 页签行的高度随收起量变：里面的内容照原样量（不受限），多出来的那截裁在下面
+            Box(Modifier.fillMaxWidth().height(headerDp).clipToBounds()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(unbounded = true, align = Alignment.Top)
+                        .onSizeChanged { headerFull = it.height },
+                ) {
+                    ChannelBar(
+                        labels = tabs.map { it.label }, selectedIdx = tabs.indexOf(currentTab),
+                        emphasized = true, tag = "focus_tab", onSelect = { i -> tabs.getOrNull(i)?.let(onTabSelect) },
+                    )
+                    if (feeds.size > 1) {
+                        ChannelBar(
+                            labels = feeds.map { it.label }, selectedIdx = feeds.indexOf(currentChannel),
+                            emphasized = false, tag = "focus_feed", onSelect = { i -> feeds.getOrNull(i)?.let(onChannelSelect) },
+                        )
+                    }
+                }
             }
         when (val s = ui) {
             is UiState.InitialLoading -> io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
                 rows = 5, withMedia = true, modifier = Modifier.fillMaxSize())
 
+            // 整面的状态走同一张脸（批 V2，审查报告 §三十四 34.2 表 2）。文字与原先一字不差——上机脚本按这些字认页面
             is UiState.Empty -> Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(s.message ?: "暂无内容", style = MaterialTheme.typography.bodyLarge)
-                TextButton(onClick = onRetry) { Text("重试") }
+                io.github.deserthouse.sdgun.core.designsystem.StateFace(
+                    io.github.deserthouse.sdgun.core.designsystem.StateKind.EMPTY,
+                    s.message ?: "暂无内容",
+                    actionLabel = "重试", onAction = onRetry,
+                )
             }
 
             is UiState.RetryableError -> Column(
@@ -184,19 +246,28 @@ private fun FocusFeed(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(s.error, style = MaterialTheme.typography.bodyLarge)
-                TextButton(onClick = onRetry) { Text("重试") }
+                io.github.deserthouse.sdgun.core.designsystem.StateFace(
+                    io.github.deserthouse.sdgun.core.designsystem.StateKind.FAILED,
+                    s.error,
+                    actionLabel = "重试", onAction = onRetry,
+                )
             }
 
             is UiState.AuthRequired -> Column(
                 Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
-            ) { Text("需要登录", style = MaterialTheme.typography.bodyLarge) }
+            ) {
+                io.github.deserthouse.sdgun.core.designsystem.StateFace(io.github.deserthouse.sdgun.core.designsystem.StateKind.AUTH_REQUIRED, "需要登录")
+            }
 
-            is UiState.PermissionDenied -> Text(
-                s.message, modifier = Modifier.padding(16.dp),
-            )
+            is UiState.PermissionDenied -> Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                io.github.deserthouse.sdgun.core.designsystem.StateFace(io.github.deserthouse.sdgun.core.designsystem.StateKind.NO_PERMISSION, s.message)
+            }
 
             // A-19：正常、旧数据、刷新中三种走同一个分支——旧数据态也能下拉重试；
             // 分成三个分支的话状态一换列表就被重建，「刷新失败」的横幅也撤掉了下拉
@@ -306,35 +377,65 @@ internal fun feedCardLayout(picCount: Int): FeedCardLayout = when {
 internal fun moreLabel(picCount: Int): String = if (picCount > 3) "+${picCount - 2}" else ""
 
 /**
+ * 页签行随滚动收起的吃法（纯函数，JVM 可测；批 V2，审查报告 §三十四 34.3 A2）。
+ * [collapsed] 已收了多少（像素）、[delta] 这一帧要滚的量（负 = 手指往上走，内容往上）、[max] 页签行的全高。
+ * 返回这一帧被页签行吃掉的量，正负同 [delta]：手指往上走先收、收到顶为止；往下走先放、放到 0 为止；
+ * 放开着往下走不吃（留给下拉刷新）；页签行还没量出来（高 0）不吃。余下的才轮到列表。
+ */
+internal fun collapseConsume(collapsed: Float, delta: Float, max: Float): Float = when {
+    max <= 0f -> 0f
+    delta < 0f -> -minOf(-delta, (max - collapsed).coerceAtLeast(0f))
+    delta > 0f -> minOf(delta, collapsed.coerceAtLeast(0f))
+    else -> 0f
+}
+
+/**
+ * 顶栏标题（纯函数，JVM 可测）：页签行收尽时位置由它接着说——「页签名 · 分类名」；
+ * 只有一路的页签（没有分类那一行）、或者分类名与页签名相同的，只写页签名
+ */
+internal fun focusShellTitle(tab: String, feed: String?, singleRow: Boolean): String {
+    val f = feed?.trim().orEmpty()
+    return if (singleRow || f.isEmpty() || f == tab) tab else "$tab · $f"
+}
+
+/**
  * 聚焦卡片。批 A2 / A-15 起按图片数选版式（见 [feedCardLayout]）：官方的卡片是「标题 + 三张并排的图 + 作者」，
  * 一屏看得到三四张；此前每张卡都是整幅 16:9 封面加两行摘要，一屏只有一张半。带图的卡不再放摘要。
  */
 @Composable
-private fun FeedCard(
+internal fun FeedCard(
     item: NewsItem,
     enabled: Boolean = true,
     onOpenAuthor: (Long) -> Unit = {},
     onClick: () -> Unit,
 ) {
+    // 批 V2（A1，审查报告 §三十四 34.3）：卡片做薄——卡底是页面底色、一圈 1 dp 的细边，不要实心卡的那一层容器色与高度
     Card(
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        shape = MaterialTheme.shapes.small,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(12.dp)) {
             when (feedCardLayout(item.pics.size)) {
                 FeedCardLayout.THREE -> {
                     CardTitle(item)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         item.pics.forEachIndexed { i, url ->
                             key(url) {
+                                // 一排图片格只在外侧裁 12 dp 的角，格与格相邻处是 4 dp（SdShape.tile）
+                                val tileShape = SdShape.tile(i, item.pics.size)
                                 val tile = Modifier
                                     .weight(1f)
                                     .aspectRatio(4f / 3f)
                                 if (i == 2) {
-                                    Box(tile) {
-                                        CardImage(url, Modifier.fillMaxSize(), maxEdge = 360, description = "")
+                                    // 整格按格子的轮廓裁：「+N」那一层的方角不再露在图片圆角的外面（2026-12-24 读样本页的截图看到的）
+                                    Box(tile.clip(tileShape)) {
+                                        CardImage(url, Modifier.fillMaxSize(), shape = tileShape, maxEdge = 360, description = "")
                                         val more = moreLabel(item.picCount)
                                         if (more.isNotEmpty()) {
                                             Box(
@@ -353,12 +454,12 @@ private fun FeedCard(
                                     }
                                 } else {
                                     // 读屏只读一次「封面」：第二、三张的说明留空（取到图之后界面树里是空说明的图片节点；占位框没有语义）
-                                    CardImage(url, tile, maxEdge = 360, description = if (i == 0) "封面" else "")
+                                    CardImage(url, tile, shape = tileShape, maxEdge = 360, description = if (i == 0) "封面" else "")
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     AuthorRow(item, onOpenAuthor)
                 }
 
@@ -472,8 +573,7 @@ private fun AuthorRow(item: NewsItem, onOpenAuthor: (Long) -> Unit) {
  * 取不到时自动重试，不摆「点击重试」——卡片本身可点，再叠一层重试会误触。
  */
 @Composable
-private fun CardImage(url: String, modifier: Modifier, maxEdge: Int, description: String) {
-    val shape = MaterialTheme.shapes.small
+private fun CardImage(url: String, modifier: Modifier, maxEdge: Int, description: String, shape: Shape = MaterialTheme.shapes.small) {
     io.github.deserthouse.sdgun.core.image.RemoteImage(
         url = url,
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant, shape),
@@ -548,7 +648,7 @@ private fun ChannelTab(
             androidx.compose.foundation.layout.Box(
                 Modifier
                     .padding(horizontal = 4.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+                    .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(if (selected) colors.secondaryContainer else Color.Transparent)
                     .bringIntoViewRequester(bring)
                     .testTag(tag)

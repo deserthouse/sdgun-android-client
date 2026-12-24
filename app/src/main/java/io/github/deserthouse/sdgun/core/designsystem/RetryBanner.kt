@@ -103,7 +103,10 @@ fun StaleNote(text: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)
 fun PinnedStaleNote(message: String?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     var last by remember { mutableStateOf("") }
     if (message != null) last = message
-    androidx.compose.animation.AnimatedVisibility(visible = message != null, modifier = modifier) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = message != null, modifier = modifier,
+        enter = sdStateEnter(), exit = sdStateExit(),
+    ) {
         StaleNote(last, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), onRetry)
     }
 }

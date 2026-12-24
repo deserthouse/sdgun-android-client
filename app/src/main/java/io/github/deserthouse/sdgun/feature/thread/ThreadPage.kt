@@ -1,6 +1,5 @@
 package io.github.deserthouse.sdgun.feature.thread
 
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,30 +12,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ModeEdit
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,11 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,9 +48,6 @@ import io.github.deserthouse.sdgun.web.GalleryData
  */
 internal fun replyEntryEnabled(isLoggedIn: Boolean, opState: UiState<*>): Boolean =
     !isLoggedIn || opState is UiState.Data<*>
-
-/** 底栏里页码那一块的最小宽度（「12/345」这种最常见的页码放得下）；楼层没到之前先占着它 */
-private val PAGE_SLOT_DP = 64.dp
 
 /** 批 A2 A-17：底部页码的文字。只有一页就没有页码（空串）；越界的当前页收进范围里。
  *  2026-12-12（R6-AS2）：倒序时前面带「倒序」——页码是「当前排序下列表的第几页」，倒序的第 1 页就是最新的楼层，
@@ -266,87 +246,43 @@ fun ThreadPage(
     Scaffold(
         modifier = modifier,
         bottomBar = {
-            // A-17：三段——「写评论…」条 + 页码「n/N」+ 赞。G4 回复入口：登录态点开编辑器，游客引导登录（路由层跳转）；
-            // ⑦：主楼没到（加载中、失败）时登录态不可点
-            // 宽屏上这一条的内容与正文同宽（720，居中），底色照旧通栏（批 V1-b 上机看页面：正文限宽之后底栏还通栏，
-            // 「登录后回复」比正文长出一大截）。先 widthIn 再 fillMaxWidth，与正文那一列同一个次序
-            Box(
-                Modifier.fillMaxWidth()
-                    .navigationBarsPadding()
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    Modifier.widthIn(max = 720.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CommentEntry(
-                        label = if (isLoggedIn) "写评论…" else "登录后回复",
-                        enabled = replyEntryEnabled(isLoggedIn, opState),
-                        onClick = onReply,
-                        modifier = Modifier.weight(1f),
-                    )
-                    when {
-                        totalPages > 1 -> {
-                            val label = pageLabel(visiblePage, totalPages, descending)
-                            TextButton(
-                                onClick = { showPageDialog = true },
-                                modifier = Modifier
-                                    .widthIn(min = PAGE_SLOT_DP)
-                                    .semantics {
-                                        contentDescription = if (descending) {
-                                            "翻页（倒序），当前第 $visiblePage 页，共 $totalPages 页"
-                                        } else {
-                                            "翻页，当前第 $visiblePage 页，共 $totalPages 页"
-                                        }
-                                    },
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) {
-                                Text(label, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        // 页码的位置先留出来（2026-12-10，已知第 6 项）：页码要等楼层的第 1 页到了才知道。原来在楼层的第 1 页
-                        // 到之前底栏是「写评论 + 赞」，多页的帖子一有页码，写评论那一条就窄一截、跳一下。
-                        // 楼层还没到之前先占着同样宽的一块；只有一页的帖子这块在列表出现的同时收掉，看不出跳
-                        floorsState is UiState.InitialLoading || floorsState is UiState.Refreshing<*> ->
-                            Spacer(Modifier.width(PAGE_SLOT_DP))
-                    }
-                    // A3-3/X3-2：底部赞钮（高频拇指区；Pending 禁点）。
-                    // 批 V1-b（审查报告 §二十八.4 第 3 条）：主楼没到（加载中、失败）时收起——灰着的「赞」什么也赞不了，失败页上只该有重试
-                    if (bottomBarShowsApplaud(opState)) {
-                        OutlinedButton(
-                            onClick = { onApplaud(opPid) },
-                            enabled = opPid > 0 && opApplaudState.phase != WriteUiPhase.Pending,
-                        ) {
-                            Text(if (opApplauded) "已赞" else "赞")
-                        }
-                    }
-                }
-            }
+            // A-17：三段——「写评论…」条 + 页码「n/N」+ 赞（画法在 ThreadBottomBar，样本页也画它）。
+            // G4 回复入口：登录态点开编辑器，游客引导登录（路由层跳转）；⑦：主楼没到（加载中、失败）时登录态不可点
+            // 批 V1-b：主楼没到（加载中、失败）时赞收起——灰着的「赞」什么也赞不了，失败页上只该有重试
+            ThreadBottomBar(
+                loggedIn = isLoggedIn,
+                replyEnabled = replyEntryEnabled(isLoggedIn, opState),
+                onReply = onReply,
+                pageText = if (totalPages > 1) pageLabel(visiblePage, totalPages, descending) else null,
+                pagePending = floorsState is UiState.InitialLoading || floorsState is UiState.Refreshing<*>,
+                visiblePage = visiblePage,
+                totalPages = totalPages,
+                descending = descending,
+                onPage = { showPageDialog = true },
+                showApplaud = bottomBarShowsApplaud(opState),
+                applauded = opApplauded,
+                applaudEnabled = opPid > 0 && opApplaudState.phase != WriteUiPhase.Pending,
+                onApplaud = { onApplaud(opPid) },
+            )
         },
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
+            // 批 V2（A3，审查报告 §三十四 34.3）：返回 + 版块名 + 收藏 + 更多（分享、举报收在菜单里）；
+            // 主楼滚出去之后标题换成帖子标题（A-8：同一个标题不在两处同时出现）
+            ThreadTopBar(
+                boardTitle = opData?.forumName?.takeIf { it.isNotBlank() && opData.fid > 0 } ?: "帖子",
+                threadTitle = opData?.title,
+                opHeaderGone = floorsListState.firstVisibleItemIndex > 0,
+                isCollected = isCollected,
+                collectEnabled = collectState.phase !in setOf(WriteUiPhase.Pending, WriteUiPhase.Done) &&
+                    !(collectState.phase == WriteUiPhase.Idle && isCollected),
+                onBack = onBack,
+                onCollect = onCollect,
+                onShare = {
+                    val op = opData ?: return@ThreadTopBar
+                    val link = " https://bbs.sdgun.com.cn/forum.php?mod=viewthread&tid=${op.tid}&mobile=2"
+                    onShare(op.title + link)
                 },
-                title = {
-                    val t = (opState as? UiState.Data<ThreadRepository.ThreadOP>)?.value?.title
-                    // A-8（AD09）：主楼卡上已经有标题；它滚出屏幕之后顶栏才接手显示，同一个标题不会同时出现两次
-                    val opHeaderGone = floorsListState.firstVisibleItemIndex > 0
-                    Text(
-                        if (opHeaderGone && !t.isNullOrBlank()) t else "帖子",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
+                onReport = { opData?.let { onReport(it.pid.toString()) } },
             )
         },
         containerColor = MaterialTheme.colorScheme.surface,
@@ -453,19 +389,11 @@ fun ThreadPage(
                     item(key = "op_head") {
                         // WP9/V03（A1104-V03）：独占分享/举报行删除——动作已并入 OpHeader
                         // 作者行图标组（分享/举报各一份），标题层级单一化
+                        // 批 V2（A3）：赞、收藏、分享、举报都不在作者行里了——赞只在底栏，收藏与更多在顶栏
                         OpHeader(
                             op,
-                            applauded = op.pid in applaudedIds,
-                            applaudState = applaudStates[op.pid] ?: WriteUi(),
-                            isCollected = isCollected,
-                            collectState = collectState,
-                            onApplaud = { onApplaud(op.pid) },
-                            onCollect = onCollect,
-                            onShare = {
-                                val link = " https://bbs.sdgun.com.cn/forum.php?mod=viewthread&tid=${op.tid}&mobile=2"
-                                onShare(op.title + link)
-                            },
-                            onReport = { onReport(op.pid.toString()) },
+                            applaudPhase = (applaudStates[op.pid] ?: WriteUi()).phase,
+                            collectPhase = collectState.phase,
                             onOpenUser = onOpenUser,
                             onOpenBoard = onOpenBoard,
                         )
@@ -581,43 +509,6 @@ private fun FloorControls(
     }
 }
 
-/** A-17：底部「写评论…」——看着像输入框的按钮（官方的形态）。不可点时整体变淡 */
-@Composable
-private fun CommentEntry(
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(22.dp)
-    val faded = if (enabled) 1f else 0.45f
-    Row(
-        modifier
-            .height(44.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = faded), shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp)
-            .semantics { role = Role.Button },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            Icons.Filled.ModeEdit,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = faded),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 /** 楼层流（LazyListScope 扩展）：Data/Stale 两态都产出独立楼层项；Stale 先给横幅。 */
 private fun LazyListScope.floorsItems(
     floorsState: UiState<ThreadRepository.FloorsPage>,
@@ -697,21 +588,16 @@ private fun LazyListScope.floorEntries(
 
 
 @Composable
-private fun OpHeader(
+internal fun OpHeader(
     op: ThreadRepository.ThreadOP,
-    applauded: Boolean,
-    applaudState: WriteUi,
-    isCollected: Boolean,
-    collectState: WriteUi,
-    onApplaud: () -> Unit,
-    onCollect: () -> Unit,
-    onShare: () -> Unit = {},
-    onReport: () -> Unit = {},
+    applaudPhase: WriteUiPhase,
+    collectPhase: WriteUiPhase,
     onOpenUser: (Long) -> Unit = {},
     onOpenBoard: (fid: Long, name: String) -> Unit = { _, _ -> },
 ) {
-    Column(Modifier.padding(16.dp)) {
-        Text(op.title, style = MaterialTheme.typography.titleLarge)
+    Column(Modifier.padding(16.dp).testTag("op_header")) {
+        // 批 V2（A3）：主楼标题 24 / 32（原 titleLarge 22 / 28）
+        Text(op.title, style = MaterialTheme.typography.headlineSmall)
         // A-07：标题下面是所在板块的名字，点一下进板块（官方在这一行放「板块名 + 阅读数」）；
         // 没有板块名的帖子（被删 / 数据不全）不留空行
         op.forumName?.takeIf { it.isNotBlank() && op.fid > 0 }?.let { name ->
@@ -758,54 +644,15 @@ private fun OpHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // N5/V02：分享/举报小图标钮并入作者行（不再独占一行）
-            IconButton(onClick = onShare, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    androidx.compose.material.icons.Icons.Filled.Share,
-                    contentDescription = "分享",
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            IconButton(onClick = onReport, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.Outlined.Flag,  // V02/Q2 修正：Flag 是扩展属性，全限定名不可解析（该行 V02 引入后从未真正编译——幻绿窗口实证）
-                    contentDescription = "举报",
-                    modifier = Modifier.size(16.dp),
-                )
-            }
         }
-        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // S03 禁重复 + Q2 toggle：Done 不再是终态（已赞再点=取消，路由层
-            // WriteOps.decideApplaud 分流）——仅 Pending 在途禁点
-            TextButton(
-                onClick = onApplaud,
-                enabled = applaudState.phase != WriteUiPhase.Pending,
-            ) {
-                Text(
-                    when (applaudState.phase) {
-                        WriteUiPhase.Pending -> "点赞中…"
-                        WriteUiPhase.Done -> if (applauded) "已点赞 · 取消" else "点赞"
-                        WriteUiPhase.Failed -> "点赞失败"
-                        WriteUiPhase.Verify -> "点赞待核对"
-                        WriteUiPhase.Idle -> if (applauded) "已点赞" else "点赞"
-                    }
-                )
-            }
-            TextButton(
-                onClick = onCollect,
-                enabled = collectState.phase !in setOf(WriteUiPhase.Pending, WriteUiPhase.Done) &&
-                    !(collectState.phase == WriteUiPhase.Idle && isCollected),
-            ) {
-                Text(
-                    when (collectState.phase) {
-                        WriteUiPhase.Pending -> "收藏中…"
-                        WriteUiPhase.Done -> "已收藏"
-                        WriteUiPhase.Failed -> "收藏失败"
-                        WriteUiPhase.Verify -> "收藏待核对"
-                        WriteUiPhase.Idle -> if (isCollected) "已收藏" else "收藏"
-                    }
-                )
-            }
+        // 批 V2（A3）：赞与收藏的按钮挪走之后，「进行中 / 失败 / 待核对」那几句在这里接着说；平时什么都不写
+        opWriteStatus(applaudPhase, collectPhase)?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp).testTag("op_write_status"),
+            )
         }
         HorizontalDivider(Modifier.padding(top = 12.dp),
             color = MaterialTheme.colorScheme.outlineVariant)

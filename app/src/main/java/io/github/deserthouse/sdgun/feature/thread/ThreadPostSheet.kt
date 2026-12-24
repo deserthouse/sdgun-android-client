@@ -7,19 +7,30 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -29,28 +40,39 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.core.image.ResizedImage
 import io.github.deserthouse.sdgun.data.repository.ThreadRepository
@@ -183,7 +205,8 @@ fun uploadTransportFor(
 val SYNTHETIC_POST_INFO = io.github.deserthouse.sdgun.data.repository.ThreadRepository.PostColumnInfo(
     types = listOf(9001 to "（合成）评测", 9002 to "（合成）求购"),
     typeRequire = true,
-    publishTips = "（合成）本版只收成品，请勿发布半成品。",
+    // 批 V2（C4）：两段——上机才看得到「展开 / 收起」（只有一段时折起和展开是同一句话，不给按钮）
+    publishTips = "（合成）本版只收成品，请勿发布半成品。\n发之前先搜一搜：有人问过的问题写在置顶索引里。",
     video = io.github.deserthouse.sdgun.data.repository.ThreadRepository.VideoRule(open = true, maxSeconds = 15, maxMb = 5),
 )
 
@@ -582,20 +605,10 @@ class UploadQueueOwner(
         if (idx >= 0) tasks[idx] = tasks[idx].copy(message = msg)
     }
 
-    /** 发布门：非空阻塞原因（null=可发布）——等待 / 在途 / 失败 / 编号不全的都拦 */
-    fun blockedReason(): String? {
-        val waiting = tasks.count { it.state == UploadState.WAITING }
-        val running = tasks.count { it.state == UploadState.RUNNING }
-        val failed = tasks.count { it.state == UploadState.FAILED }
-        val incomplete = tasks.count { it.state == UploadState.UPLOADED && !it.usable }
-        return when {
-            running > 0 -> "有 $running 个文件上传进行中，请等待或移除"
-            failed > 0 -> "有 $failed 个文件上传失败，请重试或移除后再发布"
-            waiting > 0 -> "有 $waiting 个文件还没开始上传，请稍候或移除"
-            incomplete > 0 -> "有 $incomplete 个文件没拿到附件编号，请移除后重新选择"
-            else -> null
-        }
-    }
+    /** 发布门：非空阻塞原因（null=可发布）——等待 / 在途 / 失败 / 编号不全的都拦。
+     *  判据与那几句话只在 uploadBlockedReason 一处（两个表单用的也是它）。批 V2-2：这里原先是另一份抄写，「失败」那一句的末尾
+     *  与表单差两个字（上机 av27 的 C6 抓到）；JVM 有一条锁钉住两处给的是同一句话 */
+    fun blockedReason(): String? = uploadBlockedReason(tasks)
 
     companion object {
         /** 一帖最多带几张图（官方选图入口的上限） */
@@ -629,8 +642,11 @@ internal fun imageLimitNote(imageCount: Int, max: Int = UploadQueueOwner.MAX_IMA
 internal const val CATEGORY_REQUIRED = "请先选一个分类"
 
 /**
- * 发帖底部表单。提交链路：validate → onSubmit(form)（调用方接 MutationRunner）。
+ * 发帖表单。提交链路：validate → onSubmit(form)（调用方接 MutationRunner）。
  * A-12：正文里可以插表情代码（预览时显示成图），可以选图、选视频；预览按发出去的样子渲染。
+ * 批 V2（审查报告 §三十四 34.4）：从底部升起来的全屏写帖——顶上一行（关闭 · 发到哪个版块 · 预览）、
+ * 中间可滚动的表单、底下一条固定的工具条和「发布」（发不了写原因，ComposeRules.publishBlockReason）。
+ * 托管它的路由、草稿、上传队列、@ 名单、「核对后再发一次」那一段都没动。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -675,28 +691,55 @@ fun ThreadPostSheet(
     var title by remember { mutableStateOf(initialTitle) }
     // 正文用 TextFieldValue：插表情时要知道光标在哪
     var content by remember { mutableStateOf(TextFieldValue(initialContent)) }
-    val localError = remember { mutableStateOf<String?>(null) }
     var selectedTypeId by remember(postTypes) { mutableStateOf<Int?>(null) }
     var preview by remember { mutableStateOf(false) }
     var showFaces by rememberSaveable { mutableStateOf(false) }
     // Unknown 核对门——首次 Unknown 禁直发重试，显式核对后放行一次
     var unknownAcked by remember { mutableStateOf(false) }
     if (mutationState !is MutationState.OutcomeUnknown) unknownAcked = false
-    // 本地校验提示只在点「发布」的那一刻成立：标题、正文、分类或上传列表一变就清掉
-    // （选完分类，上一条「请先选一个分类」还留在底下，像是没选上）
-    androidx.compose.runtime.LaunchedEffect(
-        title, content.text, selectedTypeId, uploadTasks.map { it.uuid to it.state },
-    ) {
-        localError.value = null
-    }
-    // 批 V1-b：必选分类的提示一出现就滚进视野（它贴在分类下面，发布按钮在表单最底下，点到的时候分类多半已经滚出屏了）
+    val hasMedia = uploadTasks.any { it.usable }
+    // 批 V2（审查报告 §三十四 34.4 C3）：发不了的第一条原因，按表单从上到下只报一条（ComposeRules.publishBlockReason）。
+    // 「发布」能不能点只看它是不是空，原因写在按钮上方。此前是点了才校验：按钮看着能点，点了只出一行字
+    val reason = publishBlockReason(
+        authed = authed,
+        title = title,
+        categoryMissing = typeRequire && selectedTypeId == null,
+        bodyEmpty = content.text.isBlank() && !hasMedia,
+        uploadIssue = uploadBlockedReason(uploadTasks),
+        circleIdReady = circleIdReady,
+        resultUnconfirmed = mutationState is MutationState.OutcomeUnknown && !unknownAcked,
+    )
+    // 批 V1-b：必选分类的提示贴在分类下面、滚进视野。批 V2 起它是「原因」里的一种，按钮是禁用的、收不到点击——
+    // 按钮外面包了一层收点击的，点它把分类下面那一句滚进视野
+    val categoryMissing = reason == CATEGORY_REQUIRED && postTypes.isNotEmpty()
     val categoryNoteBring = remember { BringIntoViewRequester() }
-    val categoryMissing = localError.value == CATEGORY_REQUIRED && postTypes.isNotEmpty()
+    val scope = rememberCoroutineScope()
     androidx.compose.runtime.LaunchedEffect(categoryMissing) {
         if (categoryMissing) {
             try { categoryNoteBring.bringIntoView() } catch (_: kotlinx.coroutines.CancellationException) {}
         }
     }
+    // 批 V2（C5）：键盘与表情面板同一时间只占一个输入区。面板的高度取键盘的高度（键盘收起之后留着上一次量到的）；
+    // 没量过之前按 300
+    val density = LocalDensity.current
+    val imeHeightPx = remember { mutableIntStateOf(0) }
+    val imeBottom = WindowInsets.ime.getBottom(density)
+    if (imeBottom > 0) imeHeightPx.intValue = imeBottom
+    val panelHeight = with(density) {
+        (if (imeHeightPx.intValue > 0) imeHeightPx.intValue.toFloat() else 300.dp.toPx()).toDp()
+    }
+    // 点标题框 / 正文框先收表情面板（C5）：哪一个拿到焦点那一下面板都收起。头一版只接了正文框——面板开着的时候点标题框，
+    // 键盘弹出来、面板没走，各占一份键盘的高度，表单被挤成一条（2026-12-24 上机 av27 的 C5 抓到）
+    val titleInteraction = remember { MutableInteractionSource() }
+    val contentInteraction = remember { MutableInteractionSource() }
+    androidx.compose.runtime.LaunchedEffect(titleInteraction, contentInteraction) {
+        kotlinx.coroutines.flow.merge(titleInteraction.interactions, contentInteraction.interactions)
+            .collect { if (it is FocusInteraction.Focus) showFaces = false }
+    }
+    // 批 V2（C4）：版块说明折成一行；第一次打开某个板块的写帖面板是展开的（按板块记在本机），之后折起
+    val context = LocalContext.current
+    var tipsOpen by remember(boardName) { mutableStateOf(!PostTipsSeen.hasOpened(context, boardName)) }
+    androidx.compose.runtime.LaunchedEffect(boardName) { PostTipsSeen.markOpened(context, boardName) }
 
     fun pushDraft() { onDraftChange?.invoke(title, content.text) }
     androidx.compose.runtime.LaunchedEffect(insertMention) {
@@ -706,25 +749,32 @@ fun ThreadPostSheet(
         onMentionConsumed()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    // 批 V2（C1）：全程展开、不要拖柄、内容撑满高度。顶上一行在状态栏下面；底下那一条贴着导航栏 / 键盘上沿
+    // （safeDrawing：键盘弹出来时底下的留白取导航栏和键盘里高的那个，不叠加）
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = null,
+    ) {
+        // 键盘控制器与焦点管理器要在面板的内容里读：ModalBottomSheet 是单独的对话框窗口，在外面读到的是主窗口的——
+        // 收不掉这里输入框的键盘（2026-12-24 上机 av27 的 C5：键盘弹着点「表情」，键盘没走，面板把表单挤成了零）
+        val keyboard = LocalSoftwareKeyboardController.current
+        val focusManager = LocalFocusManager.current
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                // 装机取证修正：增高后的表单，发布钮会被压进手势条区——导航栏避让 + 底部余量。
-                // 批 V1-b（审查报告 §二十八.4 第 4 条）：再加键盘避让，跟在导航栏避让后面——键盘弹出来的时候表单的可滚区
-                // 缩到键盘上方，工具行和发布按钮滚得到、点得着（原来键盘盖住下面一截）
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .fillMaxHeight()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical)),
         ) {
-            // 标题行：左「发帖到「…」」，右「预览 / 返回编辑」（批 V1-b 挪到这一行，与回复面板同款）。
-            // 预览按发出去的样子渲染——表情成图、图片成缩略图。批 V1-b（审查报告 §二十八.4 第 4 条）：预览时只画预览——
-            // 原来标题框、分类、工具行、@ 名单、表情面板、上传行照旧画着，预览夹在中间像一张插进去的卡片。
-            // 现在这些都归到编辑态；切到预览时表情面板收起
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 顶上一行（C2）：关闭 ·「发帖到「…」」· 预览 / 返回编辑。预览按发出去的样子渲染——表情成图、图片成缩略图（批 A2 ①）；
+            // 预览时只画预览（批 V1-b：原来标题框、分类、工具行、@ 名单、表情面板、上传行照旧画着，预览夹在中间像一张插进去的卡片），
+            // 切到预览时表情面板收起
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = "关闭") }
                 Text(
                     "发帖到「$boardName」",
                     style = MaterialTheme.typography.titleMedium,
@@ -734,203 +784,244 @@ fun ThreadPostSheet(
                     Text(if (preview) "返回编辑" else "预览")
                 }
             }
-            if (!authed) {
-                // 游客给可执行下一步——登录 CTA（表单内容已自动保存，登录回来恢复）
-                Column {
-                    Text(
-                        "登录后即可发布（当前输入已自动保存）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+            // 中间（C2）：可滚动的表单——标题、分类、正文、附件清单；键盘弹出来的时候这一段变矮，上下的都不动
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (preview) {
+                    PostPreview(
+                        title = title,
+                        typeName = selectedTypeId?.let { id -> postTypes.firstOrNull { it.first == id }?.second ?: "$id" },
+                        text = content.text,
+                        tasks = uploadTasks,
                     )
-                    onLogin?.let { login ->
-                        TextButton(onClick = login) { Text("去登录") }
-                    }
-                }
-            }
-            publishTips?.let { tips ->
-                Text(
-                    "版块说明：$tips",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                        .padding(10.dp),
-                )
-            }
-            if (preview) {
-                PostPreview(
-                    title = title,
-                    typeName = selectedTypeId?.let { id -> postTypes.firstOrNull { it.first == id }?.second ?: "$id" },
-                    text = content.text,
-                    tasks = uploadTasks,
-                )
-            } else {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it; onDraftChange?.invoke(title, content.text) },
-                    label = { Text("标题") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // 分类 chips
-                if (postTypes.isNotEmpty()) {
-                    Text(if (typeRequire) "分类（必选）" else "分类", style = MaterialTheme.typography.titleSmall)
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(
-                            (if (typeRequire) emptyList() else listOf(-1 to "不选")) + postTypes,
-                            key = { "pt_${it.first}" },
-                        ) { (id, name) ->
-                            FilterChip(
-                                selected = selectedTypeId == if (id == -1) null else id,
-                                onClick = { selectedTypeId = if (id == -1) null else id },
-                                label = { Text(name) },
+                } else {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it; onDraftChange?.invoke(title, content.text) },
+                        label = { Text("标题") },
+                        singleLine = true,
+                        interactionSource = titleInteraction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    // 分类 chips
+                    if (postTypes.isNotEmpty()) {
+                        Text(if (typeRequire) "分类（必选）" else "分类", style = MaterialTheme.typography.titleSmall)
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(
+                                (if (typeRequire) emptyList() else listOf(-1 to "不选")) + postTypes,
+                                key = { "pt_${it.first}" },
+                            ) { (id, name) ->
+                                FilterChip(
+                                    selected = selectedTypeId == if (id == -1) null else id,
+                                    onClick = { selectedTypeId = if (id == -1) null else id },
+                                    label = { Text(name) },
+                                )
+                            }
+                        }
+                        // 批 V1-b：必选分类的提示贴在分类下面，并把它滚进视野
+                        if (categoryMissing) {
+                            Text(
+                                CATEGORY_REQUIRED,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.bringIntoViewRequester(categoryNoteBring),
                             )
                         }
                     }
-                    // 批 V1-b：必选分类的提示贴在分类下面，并把它滚进视野——原来和别的错误一起排在最底下，
-                    // 中间隔着正文、工具行和发布按钮，看不出是在说哪一项
-                    if (categoryMissing) {
+                    // 版块说明（批 V2 C4）：折成一行「版块说明 ·（第一行）」，点开看全文（PublishTipsCard，样本页也摆了两种）
+                    publishTips?.takeIf { it.isNotBlank() }?.let { tips ->
+                        PublishTipsCard(tips, open = tipsOpen, onToggle = { tipsOpen = !tipsOpen })
+                    }
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it; onDraftChange?.invoke(title, content.text) },
+                        label = { Text("正文") },
+                        minLines = 4,
+                        interactionSource = contentInteraction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
+                    PostContent.liveMentions(content.text, pendingMentions).forEach { (_, name) ->
                         Text(
-                            CATEGORY_REQUIRED,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.bringIntoViewRequester(categoryNoteBring),
+                            "@$name",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
+                    // 图片与视频（附件清单）：任务态（等待 / 进度 / 已上传 / 失败可重试可移除）。预览里附件是缩略图，不画任务行
+                    if (uploadTasks.isNotEmpty()) {
+                        Text("图片与视频", style = MaterialTheme.typography.titleSmall)
+                    }
+                    uploadTasks.forEach { t ->
+                        UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
+                    }
+                    // 批 V1-b：图片选满了，「选图」不再可点，这里写明（原来点了没反应，也不说为什么）
+                    imageLimitNote(uploadTasks.count { it.kind == UploadKind.IMAGE })?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it; onDraftChange?.invoke(title, content.text) },
-                    label = { Text("正文") },
-                    minLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-
-            // 工具行：@、表情、选图、选视频
-            if (!preview) {
-                val imageCount = uploadTasks.count { it.kind == UploadKind.IMAGE }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (onShowUserPicker != null) {
-                        TextButton(onClick = { onShowUserPicker() }) {
-                            Text("@", style = MaterialTheme.typography.titleLarge)
-                        }
-                    }
-                    TextButton(onClick = { showFaces = !showFaces }) {
-                        Text(if (showFaces) "收起表情" else "表情")
-                    }
-                    Spacer(Modifier.weight(1f))
-                    // 批 V1-b：图片选满了，「选图」不再可点，下面写明（原来点了没反应，也不说为什么）
-                    TextButton(onClick = onPickImages, enabled = authed && imageLimitNote(imageCount) == null) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Text("选图")
-                    }
-                    if (videoOpen) {
-                        TextButton(onClick = onPickVideo, enabled = authed) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Text("选视频")
-                        }
-                    }
-                }
-                imageLimitNote(imageCount)?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                // 批 4R-b（审查报告 §二十七 F03）：名单跟正文走——正文里的「@名字」删掉了，这里就不再列他
-                PostContent.liveMentions(content.text, pendingMentions).forEach { (_, name) ->
-                    Text(
-                        "@$name",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+            // 表情面板（C5）：固定画在表单与工具条之间，不占表单的滚动内容；高度 = 键盘的高度
+            if (showFaces && !preview) {
+                Box(Modifier.fillMaxWidth().height(panelHeight).padding(horizontal = 12.dp)) {
+                    SmileyPanel(
+                        onPick = { name ->
+                            content = insertAtCursor(content, Smilies.code(name))
+                            pushDraft()
+                        },
+                        gridHeight = (panelHeight - SMILEY_PANEL_FIXED_HEIGHT).coerceAtLeast(120.dp),
                     )
                 }
-                if (showFaces) {
-                    SmileyPanel(onPick = { name ->
-                        content = insertAtCursor(content, Smilies.code(name))
-                        pushDraft()
-                    })
-                }
-
-                // 图片与视频：任务态（等待 / 进度 / 已上传 / 失败可重试可移除）。预览里附件是缩略图，不画任务行
-                if (uploadTasks.isNotEmpty()) {
-                    Text("图片与视频", style = MaterialTheme.typography.titleSmall)
-                }
-                uploadTasks.forEach { t ->
-                    UploadTaskRow(t, onRetry = { onRetryUpload(t) }, onRemove = { onRemoveUpload(t) })
-                }
             }
-
-            // 分类那一条贴在分类下面（编辑态）；预览里没有分类那一行，它回到这里
-            localError.value?.takeIf { it != CATEGORY_REQUIRED || preview }?.let {
-                Text(it, color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            columnInfoError?.let {
-                Column {
-                    Text(it, color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = onRetryColumnInfo) { Text("重试获取板块参数") }
+            // 底下一条（C2 / C3）：工具条 + 原因 + 「发布」，一直贴在底下
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (!preview) {
+                    val imageCount = uploadTasks.count { it.kind == UploadKind.IMAGE }
+                    // 工具条：@、表情、选图 n / 9、选视频
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (onShowUserPicker != null) {
+                            TextButton(onClick = { onShowUserPicker() }) {
+                                Text("@", style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                        // 打开表情面板先收键盘（C5）
+                        TextButton(onClick = {
+                            showFaces = !showFaces
+                            if (showFaces) {
+                                keyboard?.hide()
+                                focusManager.clearFocus(force = true)
+                            }
+                        }) {
+                            Text(if (showFaces) "收起表情" else "表情")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        // 批 V1-b：图片选满了，「选图」不再可点，原因写在附件清单下面
+                        TextButton(onClick = onPickImages, enabled = authed && imageLimitNote(imageCount) == null) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text("选图 $imageCount/${UploadQueueOwner.MAX_IMAGES}")
+                        }
+                        if (videoOpen) {
+                            TextButton(onClick = onPickVideo, enabled = authed) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Text("选视频")
+                            }
+                        }
+                    }
                 }
-            }
-            when (val st = mutationState) {
-                is MutationState.Rejected -> Text(
-                    "发布被拒：${st.reason}",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                MutationState.OutcomeUnknown -> Column {
-                    Text(
-                        "结果待确认（超时未获应答）——不自动重发，请先核对是否已发布成功",
+                columnInfoError?.let {
+                    Column {
+                        Text(it, color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onRetryColumnInfo) { Text("重试获取板块参数") }
+                    }
+                }
+                when (val st = mutationState) {
+                    is MutationState.Rejected -> Text(
+                        "发布被拒：${st.reason}",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    if (!unknownAcked) {
-                        TextButton(onClick = { unknownAcked = true }) {
-                            Text("我已核对，未发布成功（允许重发一次）")
+                    MutationState.OutcomeUnknown -> Column {
+                        Text(
+                            "结果待确认（超时未获应答）——不自动重发，请先核对是否已发布成功",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (!unknownAcked) {
+                            TextButton(onClick = { unknownAcked = true }) {
+                                Text("我已核对，未发布成功（允许重发一次）")
+                            }
+                        }
+                    }
+                    is MutationState.Confirmed -> Text(
+                        "发布成功",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    else -> {}
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    // 发不了的原因（C3）写在按钮上方一行；游客的下一步在它旁边（表单内容已自动保存，登录回来恢复）
+                    reason?.let {
+                        Text(
+                            it, color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f).testTag("publish_reason"),
+                        )
+                    }
+                    if (!authed) {
+                        onLogin?.let { login ->
+                            TextButton(onClick = login) { Text("去登录") }
                         }
                     }
                 }
-                is MutationState.Confirmed -> Text(
-                    "发布成功",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                else -> {}
-            }
-            val hasMedia = uploadTasks.any { it.usable }
-            Button(
-                onClick = {
-                    localError.value = when {
-                        title.isBlank() -> "请填写标题"
-                        content.text.isBlank() && !hasMedia -> "请写点内容，或者加一张图"
-                        // 版块要求必选分类
-                        typeRequire && selectedTypeId == null -> CATEGORY_REQUIRED
-                        else -> uploadBlockedReason(uploadTasks)
-                    }
-                    if (localError.value == null) onSubmit(title.trim(), content.text, selectedTypeId)
-                },
-                enabled = !submitting && authed && circleIdReady &&
-                    (mutationState !is MutationState.OutcomeUnknown || unknownAcked),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) {
-                if (submitting) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(
-                        when {
-                            !authed -> "需登录后发布"
-                            !circleIdReady -> "板块参数获取中"
-                            else -> "发布"
+                // 原因是「没选分类」的时候，点这一块把分类下面那一句滚进视野（按钮是禁用的，点击落在这一层）
+                Box(
+                    Modifier.fillMaxWidth().clickable(
+                        enabled = categoryMissing && !preview,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        scope.launch {
+                            try { categoryNoteBring.bringIntoView() } catch (_: kotlinx.coroutines.CancellationException) {}
                         }
+                    },
+                ) {
+                    Button(
+                        onClick = { if (reason == null && !submitting) onSubmit(title.trim(), content.text, selectedTypeId) },
+                        enabled = reason == null && !submitting,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text(publishLabel(submitting, authed))
+                    }
+                }
+                // 这一句只在「结果待确认」的时候出现（C3：那一段本来就有更具体的话和「我已核对」的按钮）
+                if (mutationState is MutationState.OutcomeUnknown) {
+                    Text(
+                        "提交后如果没有拿到结果，不会自动重发——请先回板块看看是不是已经发出去了。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            Text(
-                "提交后如果没有拿到结果，不会自动重发——请先回板块看看是不是已经发出去了。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        }
+    }
+}
+
+/** 版块说明（批 V2 C4）：[open] 的时候是全文，折起只有第一行「版块说明 ·（第一段）」；只有一个段落时不给「展开 / 收起」。
+ *  调试包的设计样本页把两种都摆了出来（SamplePage 的 tips 样本） */
+@Composable
+internal fun PublishTipsCard(tips: String, open: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+    val (line, toggleable) = publishTipsLine(tips, open)
+    Column(
+        modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.extraSmall)
+            .padding(10.dp),
+    ) {
+        Text(
+            line,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (open) Int.MAX_VALUE else 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (toggleable) {
+            TextButton(
+                onClick = onToggle,
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) { Text(if (open) "收起" else "展开") }
         }
     }
 }

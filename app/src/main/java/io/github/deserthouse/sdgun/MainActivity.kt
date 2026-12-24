@@ -5,6 +5,7 @@ import io.github.deserthouse.sdgun.feature.settings.SettingsScreen
 import io.github.deserthouse.sdgun.feature.feed.NewsScreen
 import io.github.deserthouse.sdgun.feature.feed.FocusPage
 import io.github.deserthouse.sdgun.feature.feed.FocusChannel
+import io.github.deserthouse.sdgun.feature.feed.focusShellTitle
 import io.github.deserthouse.sdgun.feature.feed.FocusTab
 import io.github.deserthouse.sdgun.feature.feed.FocusRepository
 import io.github.deserthouse.sdgun.feature.feed.FocusViewModel
@@ -577,8 +578,14 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
             LaunchedEffect(Unit) { vm.select(channel) }
             val focusStatus by vm.status(channel).collectAsState()
+            // 批 V2（A2）：页签行收尽时顶栏写「页签名 · 分类名」（focusShellTitle）。记在 remember 里——从子页回来就没有了
+            var focusCollapsed by remember { mutableStateOf(false) }
             TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() },
-                unreadCount = unreadCount, unreadDot = unreadDot) {
+                unreadCount = unreadCount, unreadDot = unreadDot,
+                title = if (focusCollapsed) focusShellTitle(
+                    channel.tab.label, channel.label,
+                    singleRow = FocusChannel.entries.count { it.tab == channel.tab } <= 1,
+                ) else "SDGun") {
                 val nfs by prefs.nativeFontScale.collectAsState()
                 io.github.deserthouse.sdgun.core.designsystem.ReadingTheme(nfs) {
                 FocusPage(
@@ -628,6 +635,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     refreshing = focusStatus.refreshing,
                     appendError = focusStatus.appendError,
                     firstPageGen = focusStatus.firstPageGen,
+                    onCollapsedChange = { focusCollapsed = it },
                     modifier = Modifier.fillMaxSize(),
                 )
                 }
@@ -644,7 +652,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             var myBoards by remember { mutableStateOf<List<BoardRepository.Board>?>(null) }
             val myToken by prefs.apiToken.collectAsState()
             val profileFake by prefs.profileFake.collectAsState()
-            LaunchedEffect(myToken, profileFake) {
+            // 批 V2：整面的失败那一回「重试」——重跑一次取树
+            var treeTick by remember { mutableStateOf(0) }
+            LaunchedEffect(myToken, profileFake, treeTick) {
                 // A1-7：token 进 key——换号/登出重取我的板块（归属随会话变）
                 val token = myToken.ifBlank { null }
                 // 调试包的假服务模式（合成会话）：令牌是假的，不打带身份的真实接口——树按游客取，「我的板块」用夹具
@@ -671,6 +681,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     onOpenBoard = { fid, name ->
                         navController.navigate("board/$fid?name=${Uri.encode(name)}")
                     },
+                    onRetry = { treeTick++ },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1379,6 +1390,13 @@ onReplyToQuote = { pid -> openReply(pid) },
                         )
                     }
                 }
+                // 批 V2（审查报告 §三十四 34.4 C7）：回复面板的首行写「回复 某人 · 第 n 楼」——从已加载的楼层里按 pid 找
+                val replyFloors = when (val fs = floorsState) {
+                    is io.github.deserthouse.sdgun.core.model.UiState.Data -> fs.value.floors
+                    is io.github.deserthouse.sdgun.core.model.UiState.Refreshing -> fs.stale.floors
+                    is io.github.deserthouse.sdgun.core.model.UiState.Stale -> fs.stale.floors
+                    else -> emptyList()
+                }
                 ReplySheet(
                     onShowUserPicker = { showUserPicker = true },
                     pendingMentions = replyMentions,
@@ -1386,7 +1404,7 @@ onReplyToQuote = { pid -> openReply(pid) },
                     onMentionConsumed = { replyMentionToInsert = null },
                     replyKey = target,
                     initialDraft = DraftStore.load(mutContext, draftOwner, tid, target),
-                    targetLabel = if (target != null) "引用楼层 #$target" else null,
+                    targetLabel = io.github.deserthouse.sdgun.feature.thread.replyTitle(replyFloors, target),
                     state = replyState,
                     onDraftChange = {
                         DraftStore.save(mutContext, draftOwner, tid, it, target)
@@ -1691,12 +1709,16 @@ onReplyToQuote = { pid -> openReply(pid) },
                         )
                     }
                     if (avatarPending != null) {
+                        // 批 V2（A8）：确认框里左边是现在的头像、右边是要换的那张，并排两张
+                        val me = (pState as? UiState.Data<*>)?.value as? ProfileRepository.UserProfile
                         io.github.deserthouse.sdgun.feature.account.AvatarConfirmDialog(
                             preview = avatarPreviewBmp,
                             busy = avatarBusy,
                             error = avatarError,
                             onDismiss = { avatarPending = null },
                             onConfirm = { uploadAvatar(avatarPending!!) },
+                            currentUrl = me?.head,
+                            currentName = me?.name,
                         )
                     }
                 }
@@ -2426,14 +2448,27 @@ onReplyToQuote = { pid -> openReply(pid) },
             var entries by remember(historyUid) {
                 mutableStateOf(io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.load(ctx, historyUid))
             }
+            // 批 V2（A8，审查报告 §三十四 34.3）：移除之后底部一条「已移除 · 撤销」（5 秒）；撤销把刚移除的那一条按原来的时间写回去
+            var removed by remember(historyUid) { mutableStateOf<io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.Entry?>(null) }
+            var undoTick by remember(historyUid) { androidx.compose.runtime.mutableIntStateOf(0) }
             io.github.deserthouse.sdgun.feature.profile.LocalHistoryPage(
                 entries = entries,
                 onBack = { navController.popBackStack() },
                 onOpenThread = { tid -> navController.navigate("thread/$tid/0") },
                 onRemove = { tid ->
+                    removed = entries.firstOrNull { it.tid == tid }
                     io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.remove(ctx, historyUid, tid)
                     entries = io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.load(ctx, historyUid)
+                    undoTick++
                 },
+                onUndoRemove = {
+                    removed?.let { e ->
+                        io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.restore(ctx, historyUid, e)
+                        entries = io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.load(ctx, historyUid)
+                    }
+                    removed = null
+                },
+                undoTick = undoTick,
             )
         }
         // ── Q5（A1-10）：搜索原生页（圈子 allTopicSearch + 用户 userSearch；帖子=H5 桥接）──
@@ -2553,10 +2588,29 @@ onReplyToQuote = { pid -> openReply(pid) },
                 onClearWebViewCache = { webView.clearCache(true) },
                 onOpenSecurity = { navController.navigate("security") },
                 onOpenAbout = { navController.navigate("about") },
+                // 批 V2 T0：设计样本页只有调试包有（路由也只在调试包注册）
+                onOpenSample = if (BuildConfig.DEBUG) ({ navController.navigate("sample") }) else null,
                 // 批 4R-b（F10）：底栏 / 侧轨与根页同一份未读状态
                 unreadCount = unreadCount,
                 unreadDot = unreadDot,
             )
+        }
+        // 批 V2 T0（审查报告 §三十四 34.7）：设计样本页——只有调试包注册这一条路由；假数据、不出网，
+        // 界面改完的读图验收只读这一页和合成数据的截图
+        if (BuildConfig.DEBUG) {
+            composable("sample") {
+                TabShell(
+                    activeIdx = 3,
+                    onTab = { i ->
+                        navController.popBackStack()
+                        navigateTab(i)
+                    },
+                    title = "设计样本",
+                    onBack = { navController.popBackStack() },
+                ) {
+                    io.github.deserthouse.sdgun.feature.debug.SamplePage(Modifier.fillMaxSize())
+                }
+            }
         }
         composable("about") {
             io.github.deserthouse.sdgun.feature.settings.AboutPage(

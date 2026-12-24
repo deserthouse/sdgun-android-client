@@ -80,6 +80,34 @@ fun videoStatusText(phase: VideoPhase, errorCodeName: String? = null, message: S
     VideoPhase.FAILED -> "播放失败：${videoErrorText(errorCodeName, message)}"
 }
 
+/** 播放器的高：没拿到视频的宽高比、或者比值不成立（0、负、NaN）时用这个 */
+const val VIDEO_HEIGHT_DEFAULT_DP = 240f
+const val VIDEO_HEIGHT_MIN_DP = 160f
+const val VIDEO_HEIGHT_MAX_DP = 420f
+
+/**
+ * 播放器的高（纯函数，JVM 可测；批 V2，审查报告 §三十四 34.3 A7）：拿到视频的宽高比之后按宽算高，限在 160 ~ 420 dp；
+ * 没拿到之前 240（原来写死 240——竖屏的视频只占中间一条，超宽的上下留一大块黑）。
+ * [aspect] 是宽 ∶ 高（16 ∶ 9 是 16f / 9f）。
+ */
+fun playerHeight(widthDp: Float, aspect: Float?): Float {
+    if (aspect == null || aspect.isNaN() || aspect <= 0f || widthDp <= 0f) return VIDEO_HEIGHT_DEFAULT_DP
+    return (widthDp / aspect).coerceIn(VIDEO_HEIGHT_MIN_DP, VIDEO_HEIGHT_MAX_DP)
+}
+
+/**
+ * 播放器报的视频尺寸 → 宽高比（纯函数，JVM 可测）：转了 90° / 270° 的宽高对调，像素不是正方形的按像素比折算。
+ * 宽高任一为 0（还没报尺寸）回空
+ */
+fun videoAspect(width: Int, height: Int, rotationDegrees: Int, pixelWidthHeightRatio: Float): Float? {
+    if (width <= 0 || height <= 0) return null
+    val swapped = rotationDegrees == 90 || rotationDegrees == 270
+    val ratio = if (pixelWidthHeightRatio.isNaN() || pixelWidthHeightRatio <= 0f) 1f else pixelWidthHeightRatio
+    val w = (if (swapped) height else width) * ratio
+    val h = (if (swapped) width else height).toFloat()
+    return (w / h).takeIf { it > 0f && !it.isNaN() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VideoPlayerSheet(
@@ -96,6 +124,10 @@ fun VideoPlayerSheet(
     var hadError by remember { mutableStateOf(false) }
     // 重试 / 重播：换一次 attempt，重新装载同一个地址
     var attempt by remember { mutableIntStateOf(0) }
+    // 批 V2（A7）：视频的宽高比（宽 ∶ 高），播放器报了视频尺寸才有；按它算高
+    var aspect by remember { mutableStateOf<Float?>(null) }
+    // 出错的原始错误码与信息收在「详情」里（状态行只写人话）
+    var detailOpen by remember { mutableStateOf(false) }
 
     fun syncState() {
         phase = videoPhase(player.playbackState, player.playWhenReady, hadError)
@@ -105,6 +137,9 @@ fun VideoPlayerSheet(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) { syncState() }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { syncState() }
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                aspect = videoAspect(videoSize.width, videoSize.height, videoSize.unappliedRotationDegrees, videoSize.pixelWidthHeightRatio)
+            }
             override fun onPlayerError(error: PlaybackException) {
                 errorCodeName = error.errorCodeName
                 errorMessage = error.message
@@ -133,6 +168,9 @@ fun VideoPlayerSheet(
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // 宽屏上面板不满屏（M3 限制了面板的最大宽度）：按面板实际的宽算高
+        androidx.compose.foundation.layout.BoxWithConstraints {
+        val playerHeightDp = playerHeight(maxWidth.value, aspect)
         androidx.compose.foundation.layout.Column {
             AndroidView(
                 factory = { ctx ->
@@ -143,7 +181,7 @@ fun VideoPlayerSheet(
                         setErrorMessageProvider(null)
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(240.dp),
+                modifier = Modifier.fillMaxWidth().height(playerHeightDp.dp),
             )
             // 左右各留 16 dp、文字在这一行里竖直居中（2026-12-12：原来贴着屏幕左边，读 2.6.2 的证据截图时看到的）。
             // 批 V1-b（审查报告 §二十八.4 第 8 条）：高度从「固定 32 dp」改成「至少 32 dp」——阅读字号放大到 140% 时
@@ -160,16 +198,31 @@ fun VideoPlayerSheet(
             when (phase) {
                 // 批 V1-b：失败时只留一个主要动作——实心的「重试播放」。原来是和「重播」同款的小字「重试」，
                 // 和上面的失败原因挤在一起，分不出哪一个是该点的
-                VideoPhase.FAILED -> Button(
-                    onClick = { attempt++ },
-                    modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 8.dp),
-                ) { Text("重试播放") }
+                VideoPhase.FAILED -> androidx.compose.foundation.layout.Row(
+                    Modifier.fillMaxWidth().padding(end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End,
+                ) {
+                    // 批 V2（A7）：错误码与原始信息收在「详情」里，点开才看
+                    androidx.compose.material3.TextButton(onClick = { detailOpen = !detailOpen }) {
+                        Text(if (detailOpen) "收起详情" else "详情")
+                    }
+                    Button(onClick = { attempt++ }, modifier = Modifier.padding(start = 4.dp)) { Text("重试播放") }
+                }
                 VideoPhase.ENDED -> TextButton(
                     onClick = { attempt++ },
                     modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 8.dp),
                 ) { Text("重播") }
                 else -> {}
             }
+            if (detailOpen && phase == VideoPhase.FAILED) {
+                Text(
+                    listOfNotNull(errorCodeName, errorMessage).joinToString("\n"),
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                )
+            }
+        }
         }
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -620,7 +621,9 @@ fun UserProfilePage(
 }
 
 
-/** N1/A2-4：本地帖阅读历史页（条目可点回帖、可单条移除；纯本机存储） */
+/** N1/A2-4：本地帖阅读历史页（条目可点回帖、可单条移除；纯本机存储）。
+ *  批 V2（审查报告 §三十四 34.3 A8）：移除之后底部一条「已移除 · 撤销」（5 秒）——[undoTick] 每移除一条加一，
+ *  [onUndoRemove] 把刚移除的那一条按原来的时间写回去 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalHistoryPage(
@@ -628,9 +631,26 @@ fun LocalHistoryPage(
     onBack: () -> Unit,
     onOpenThread: (Long) -> Unit,
     onRemove: (Long) -> Unit,
+    onUndoRemove: () -> Unit = {},
+    undoTick: Int = 0,
 ) {
+    val snackbar = androidx.compose.runtime.remember { androidx.compose.material3.SnackbarHostState() }
+    androidx.compose.runtime.LaunchedEffect(undoTick) {
+        if (undoTick == 0) return@LaunchedEffect
+        // 停 5 秒：自己掐时间（M3 的 Short 是 4 秒、Long 是 10 秒）；点了「撤销」把那一条写回去
+        val shown = launch {
+            if (snackbar.showSnackbar(message = "已移除", actionLabel = "撤销", duration = androidx.compose.material3.SnackbarDuration.Indefinite) ==
+                androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                onUndoRemove()
+            }
+        }
+        kotlinx.coroutines.delay(5_000)
+        shown.cancel()
+        snackbar.currentSnackbarData?.dismiss()
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 // 批 4R-c：游客的入口叫「最近浏览」，这一页与登录后的那一行跟着改成同一个名字（原先叫「帖子历史」）

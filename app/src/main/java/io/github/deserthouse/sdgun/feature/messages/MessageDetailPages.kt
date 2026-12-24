@@ -396,7 +396,7 @@ private fun MessageBody(bubble: ChatBubble, onOpenUrl: (String) -> Unit, onOpenI
         Text(ProfileRepository.plainExcerpt(bubble.text))
         return
     }
-    val radius = RoundedCornerShape(8.dp)
+    val radius = MaterialTheme.shapes.extraSmall
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         groups.forEach { part ->
             when (val head = part[0]) {

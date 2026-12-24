@@ -59,6 +59,8 @@ fun SettingsScreen(
     onOpenSecurity: (() -> Unit)? = null,
     /** A3-5：关于页入口 */
     onOpenAbout: (() -> Unit)? = null,
+    /** 批 V2 T0（审查报告 §三十四 34.7）：设计样本页入口——只有调试包给（假数据、不出网，给读图验收用） */
+    onOpenSample: (() -> Unit)? = null,
     /** 批 4R-b（审查报告 §二十七 F10）：「消息」上的未读——底栏 / 侧轨与根页同一份状态（此前设置页自己建了一个不带角标的底栏） */
     unreadCount: Int = 0,
     unreadDot: Boolean = false,
@@ -199,6 +201,11 @@ fun SettingsScreen(
                         }) {
                             Text(profileFake)
                         }
+                    }
+
+                    // 批 V2 T0（审查报告 §三十四 34.7）：设计样本页——假数据、不出网，界面改完的读图验收只读它
+                    if (onOpenSample != null) {
+                        TextButton(onClick = onOpenSample) { Text("设计样本页（假数据，不出网）") }
                     }
                 }
             }
@@ -418,7 +425,8 @@ private fun SettingsCard(title: String, content: @Composable () -> Unit) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
+                // 分组标题不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
+                color = MaterialTheme.colorScheme.onSurface,
             )
             content()
         }

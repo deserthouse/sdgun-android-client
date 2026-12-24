@@ -7,10 +7,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -128,7 +132,8 @@ fun SignEditDialog(
     )
 }
 
-/** 换头像前的确认：先看裁出来是什么样，再决定传不传 */
+/** 换头像前的确认：先看裁出来是什么样，再决定传不传。
+ *  批 V2（审查报告 §三十四 34.3 A8）：左边是现在的头像、右边是要换上去的那张，并排两张（各 72 dp），看得出换成什么样 */
 @Composable
 fun AvatarConfirmDialog(
     preview: ImageBitmap?,
@@ -136,6 +141,9 @@ fun AvatarConfirmDialog(
     error: String?,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    /** 现在的头像：地址与名字（取不到图时画名字首字）。不给就只画要换的那张 */
+    currentUrl: String? = null,
+    currentName: String? = null,
 ) {
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -147,12 +155,33 @@ fun AvatarConfirmDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val p = preview
-                if (p != null) {
-                    Image(
-                        bitmap = p,
-                        contentDescription = "新头像预览",
-                        modifier = Modifier.size(120.dp).clip(CircleShape),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        io.github.deserthouse.sdgun.core.image.UserAvatar(
+                            url = currentUrl, name = currentName ?: "当前头像", sizeDp = 72.dp, uid = 0L,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text("当前", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Icon(
+                        androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (p != null) {
+                            Image(
+                                bitmap = p,
+                                contentDescription = "新头像预览",
+                                modifier = Modifier.size(72.dp).clip(CircleShape),
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("更换后", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Text(
                     "上传后，帖子里、回复里和私信里显示的头像都会换成这一张。",

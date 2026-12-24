@@ -3,9 +3,11 @@ package io.github.deserthouse.sdgun.feature.thread
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,11 +55,17 @@ fun UploadTaskRow(task: UploadTaskItem, onRetry: () -> Unit, onRemove: () -> Uni
         },
         supportingContent = { task.message?.let { Text(it) } },
         trailingContent = {
+            // 批 V2（审查报告 §三十四 34.4 C6）：失败的行上「重试」「移除」是主要操作（实心 / 描边）；其余状态照旧是文字钮
             Row {
-                if (task.state == UploadState.FAILED || task.state == UploadState.WAITING) {
-                    TextButton(onClick = onRetry) { Text("重试") }
+                if (task.state == UploadState.FAILED) {
+                    Button(onClick = onRetry) { Text("重试") }
+                    OutlinedButton(onClick = onRemove) { Text("移除") }
+                } else {
+                    if (task.state == UploadState.WAITING) {
+                        TextButton(onClick = onRetry) { Text("重试") }
+                    }
+                    TextButton(onClick = onRemove) { Text("移除") }
                 }
-                TextButton(onClick = onRemove) { Text("移除") }
             }
         },
     )

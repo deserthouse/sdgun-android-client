@@ -154,7 +154,10 @@ fun HomeScreen(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
                 )
-                AnimatedVisibility(visible = state.progress < 1f) {
+                AnimatedVisibility(
+                    visible = state.progress < 1f,
+                    enter = io.github.deserthouse.sdgun.core.designsystem.sdStateEnter(), exit = io.github.deserthouse.sdgun.core.designsystem.sdStateExit(),
+                ) {
                     LinearProgressIndicator(
                         progress = { state.progress },
                         modifier = Modifier.fillMaxWidth(),

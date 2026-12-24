@@ -222,8 +222,9 @@ class BatchV1bTest {
             page.contains(".widthIn(max = 720.dp)\r\n            .fillMaxSize()"))
         assertFalse(page.contains(".fillMaxSize()\n            .widthIn(max = 720.dp)"))
         // 宽屏上底栏的内容与正文同宽、居中（第一版包正文限宽了、底栏还通栏——2026-12-22 把密度调到 160 看出来的）
+        // 批 V2 起底栏的画法在 ThreadTopBar.kt 里（ThreadBottomBar，样本页也画它）；限宽在撑满之前这一条不变
         assertTrue("底栏先限宽再撑满", Regex("""widthIn\(max = 720\.dp\)\s+\.fillMaxWidth\(\)\s+\.padding\(horizontal = 12\.dp, vertical = 8\.dp\)""")
-            .containsMatchIn(page))
+            .containsMatchIn(src("feature/thread/ThreadTopBar.kt")))
         // 「引用回复」在引用块外面另起一行，不再嵌在整块跳转的热区里
         val cards = src("feature/thread/ThreadCards.kt")
         assertTrue(cards.contains("if (floor.quotedPid != null) {") && cards.contains("Text(\"引用回复\""))
@@ -278,7 +279,9 @@ class BatchV1bTest {
         assertEquals("请先选一个分类", CATEGORY_REQUIRED)
         val sheet = src("feature/thread/ThreadPostSheet.kt")
         assertTrue("「选图」按钮看没满", sheet.contains("enabled = authed && imageLimitNote(imageCount) == null"))
-        assertTrue("键盘避让跟在导航栏避让后面", sheet.contains(".navigationBarsPadding()\n                .imePadding()"))
+        // 批 V2 起壳的内容一处让开状态栏与「导航栏 / 键盘里高的那个」（safeDrawing，不叠加）；上机 av27 的 C2 守着「键盘弹着时发布在键盘上方」
+        assertTrue("键盘与导航栏的避让：一处 safeDrawing 的上下两边",
+                   sheet.contains(".windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))"))
         assertTrue(sheet.contains("bringIntoViewRequester(categoryNoteBring)"))
         // 反例：原来是 enabled = authed，点了没反应也不说为什么
         assertFalse(sheet.contains("TextButton(onClick = onPickImages, enabled = authed)"))
@@ -436,7 +439,9 @@ class BatchV1bTest {
         assertEquals("查看器关了就不拉面板", ShareStep.DROP, afterStaged(false))
         val sheet = src("feature/media/VideoPlayerSheet.kt")
         assertTrue(sheet.contains(".heightIn(min = 32.dp)"))
-        assertTrue(sheet.contains("VideoPhase.FAILED -> Button(") && sheet.contains("Text(\"重试播放\")"))
+        // 批 V2（A7）：失败时那一行是「详情」+ 实心的「重试播放」（错误码收进详情），重试按钮还是实心的
+        assertTrue(sheet.contains("VideoPhase.FAILED -> androidx.compose.foundation.layout.Row(") &&
+            sheet.contains("Button(onClick = { attempt++ }") && sheet.contains("Text(\"重试播放\")"))
         assertFalse(sheet.contains(".height(32.dp)"))
     }
 }

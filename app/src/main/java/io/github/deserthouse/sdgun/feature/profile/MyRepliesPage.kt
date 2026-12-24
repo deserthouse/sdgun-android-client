@@ -296,9 +296,9 @@ private fun MyReplyRowView(row: ProfileRepository.MyReplyRow, onOpen: (ProfileRe
                         row.pics.take(3).forEach { url ->
                             RemoteImage(
                                 url = url,
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+                                modifier = Modifier.size(48.dp).clip(io.github.deserthouse.sdgun.core.designsystem.SdShape.thumb)
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
-                                shape = RoundedCornerShape(6.dp),
+                                shape = io.github.deserthouse.sdgun.core.designsystem.SdShape.thumb,
                                 contentDescription = "回复图片",
                                 maxEdge = 160,
                             ) {}

@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -32,8 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.deserthouse.sdgun.core.designsystem.SdShape
+import io.github.deserthouse.sdgun.core.designsystem.groupTitle
 import io.github.deserthouse.sdgun.core.model.UiState
 import io.github.deserthouse.sdgun.data.repository.BoardBrief
 import io.github.deserthouse.sdgun.data.repository.BoardDetails
@@ -53,6 +58,8 @@ fun CommunityPage(
     /** 「我的板块」接口的行。null = 游客（不显示页首那一组）；空表 = 登录了但一个都没加入 */
     myBoards: List<BoardRepository.Board>?,
     onOpenBoard: (Long, String) -> Unit,
+    /** 整面的失败那一回「重试」（批 V2：失败面有下一步才给动作）。函数类型参数不放末尾 */
+    onRetry: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Q7（Expanded 多列）：布局矩阵 1 列 <600dp / 2 列 600-839 / 3 列 >=840
@@ -65,18 +72,21 @@ fun CommunityPage(
         contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
     ) { padding ->
         when (state) {
-            is UiState.InitialLoading -> Column(
-                Modifier.fillMaxSize().padding(padding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) { Text("加载中…", style = MaterialTheme.typography.bodyLarge) }
+            // 整面的状态走同一张脸（批 V2，审查报告 §三十四 34.2 表 2）：等待是骨架，失败是「原因 + 重试」
+            is UiState.InitialLoading -> io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
+                rows = 6, modifier = Modifier.fillMaxSize().padding(padding),
+            )
 
             is UiState.RetryableError -> Column(
                 Modifier.fillMaxSize().padding(padding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text(state.error, style = MaterialTheme.typography.bodyLarge)
+                io.github.deserthouse.sdgun.core.designsystem.StateFace(
+                    io.github.deserthouse.sdgun.core.designsystem.StateKind.FAILED,
+                    state.error,
+                    actionLabel = "重试", onAction = onRetry,
+                )
             }
 
             else -> {
@@ -99,8 +109,17 @@ fun CommunityPage(
                             SectionTitle(group.name)
                         }
                         if (columns == 1) {
-                            items(group.boards, key = { "b_${group.id}_${it.circleId}" }) { board ->
-                                BoardRow(board, joined = board.fid in joined) { onOpenBoard(board.fid, board.name) }
+                            // 批 V2（A5，审查报告 §三十四 34.3）：同一组的行连成一组——连组的轮廓（外角 20、相邻角 4），
+                            // 组内行距 2 dp、组间 20 dp；卡片不带高度、一圈细边。次序不变（没有真实的计数就不排热度）
+                            itemsIndexed(group.boards, key = { _, b -> "b_${group.id}_${b.circleId}" }) { index, board ->
+                                BoardRow(
+                                    board,
+                                    joined = board.fid in joined,
+                                    connected = true,
+                                    shape = SdShape.connected(index, group.boards.size),
+                                    horizontalPadding = 12.dp,
+                                    modifier = Modifier.padding(bottom = if (index == group.boards.lastIndex) 20.dp else 2.dp),
+                                ) { onOpenBoard(board.fid, board.name) }
                             }
                         } else {
                             // Q7：宽屏多列（chunk 行布局；尾行占位补齐等宽）
@@ -163,9 +182,9 @@ internal fun syntheticMyBoards(): List<BoardRepository.Board> = listOf(
 private fun SectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.groupTitle,
+        // 分组标题不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
+        color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
     )
 }
@@ -219,51 +238,81 @@ private fun BoardRow(
     modifier: Modifier = Modifier,
     /** Q7：多列网格由外层 Row 管水平留白，卡自身让 0（单列默认 12dp 维持原布局） */
     horizontalPadding: Dp = 12.dp,
+    /** 批 V2（A5）：单列时同一组的行连成一组（轮廓由调用方给），行距由调用方给、卡片自己不再留上下边距 */
+    connected: Boolean = false,
+    shape: Shape = MaterialTheme.shapes.small,
     /** 函数类型参数置末尾（trailing lambda 语义；教训条 5） */
     onClick: () -> Unit,
 ) {
     // 批 A2 / A-16：第二行要的简介 / 统计在板块详情里，滚动到这一行才取；十分钟内不重取
     var brief by remember(board.fid) { mutableStateOf<BoardBrief?>(null) }
     LaunchedEffect(board.fid) { brief = BoardDetails.get(board.fid) }
+    BoardRowContent(
+        name = board.name, secondLine = boardSecondLine(board, brief), iconUrl = board.iconUrl, joined = joined,
+        modifier = modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = if (connected) 0.dp else 3.dp),
+        connected = connected, shape = shape, onClick = onClick,
+    )
+}
+
+/**
+ * 板块行本身，不取数（批 V2 起与取数的那一层分开）：社区目录的行与调试包的设计样本页共用。
+ * [connected]：连组里的一行——不带高度、一圈 1 dp 的细边；网格里的卡照旧
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BoardRowContent(
+    name: String,
+    secondLine: String,
+    iconUrl: String?,
+    joined: Boolean,
+    modifier: Modifier = Modifier,
+    connected: Boolean = false,
+    shape: Shape = MaterialTheme.shapes.small,
+    onClick: () -> Unit,
+) {
     Card(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 3.dp),
+        modifier = modifier,
+        shape = shape,
+        elevation = CardDefaults.cardElevation(defaultElevation = if (connected) 0.dp else 1.dp),
+        border = if (connected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
     ) {
         Row(
             Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // A24-07 板块行真实化：icon_url 有则加载真图，否则保留语义占位
-            BoardIcon(url = board.iconUrl, fallbackName = board.name)
+            BoardIcon(url = iconUrl, fallbackName = name)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(board.name, style = MaterialTheme.typography.titleSmall,
+                Text(name, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
                 // 第二行始终占一行高：详情到了行高不跳
-                Text(boardSecondLine(board, brief), style = MaterialTheme.typography.bodySmall,
+                Text(secondLine, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (joined) {
                 Spacer(Modifier.width(8.dp))
                 Text("已加入", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary)
+                    // 状态标签不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 /**
- * 板块图标：取到真图就画；没给地址、或取不到（个别图标在服务器上本来就是 404）才退回板块名首字。
+ * 板块图标（批 V2 起是 40 dp，原 48；角是卡片的 12）：取到真图就画；没给地址、或取不到（个别图标在服务器上本来就是 404）才退回板块名首字。
  * 地址规范化与缓存在 core.image——此前直接拿原始地址去取，站点域名下的明文地址全被应用自己拦掉（A-02）。
  */
 @Composable
 fun BoardIcon(url: String?, fallbackName: String = "", description: String = "板块图标") {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = MaterialTheme.shapes.small
     io.github.deserthouse.sdgun.core.image.RemoteImage(
         url = url,
-        modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, shape),
+        modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, shape),
         shape = shape,
         contentDescription = description,
         maxEdge = 256,
