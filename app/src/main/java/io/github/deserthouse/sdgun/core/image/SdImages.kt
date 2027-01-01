@@ -335,6 +335,7 @@ object SdImages {
  * 取不到时留在画面上会自动重试（见 [SdImages.load]）；用完之后的手动重试是所在列表的下拉刷新（批 A2）。
  * [retryLabel] 给大图用——自动重试用完后在占位上叠「点击重试」。
  * 小图（头像、表情、缩略图）不叠：它们多半本身就在一个可点的行里，点一下却变成重试会出乎意料。
+ * [contentScale] 缺省是裁满格子；聚焦页的轮播 / 横幅给 Fit——图在槽位里等比放下、不裁（批 5，审查报告 §三十八 38.2）。
  */
 @Composable
 fun RemoteImage(
@@ -344,6 +345,7 @@ fun RemoteImage(
     contentDescription: String? = null,
     maxEdge: Int = 512,
     retryLabel: Boolean = false,
+    contentScale: ContentScale = ContentScale.Crop,
     fallback: @Composable () -> Unit,
 ) {
     // 调试包的设计样本页（批 V2 T0，审查报告 §三十四 34.7）：地址以 sample:// 开头的图是本地的色块，不出网、不进缓存
@@ -368,7 +370,7 @@ fun RemoteImage(
         Image(
             bitmap = b.asImageBitmap(),
             contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
+            contentScale = contentScale,
             modifier = modifier.clip(shape),
         )
     } else {

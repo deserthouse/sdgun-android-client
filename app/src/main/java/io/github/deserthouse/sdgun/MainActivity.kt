@@ -456,6 +456,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     }
     LaunchedEffect(textZoom, webView) { webView.settings.textZoom = textZoom }
 
+    // 批 5：点了聚焦页官方模块里「官方客户端独有的功能」时那一句说明开着没开（名字）；在导航图之外持有，
+    // 说明画在聚焦页的路由里（openModuleLink 在下面用到它，所以声明在前面）
+    var moduleNote by remember { mutableStateOf<String?>(null) }
     // 聚焦/资讯卡链接分流（AR-01 同源）：bbs 域内→兼容 WebView 壳内浏览；域外→系统浏览器
     // Q1（A4-5/深链统一）：可识别的站方 web 形态（viewthread/forumdisplay/space-uid）升级为
     // 原生路由（通知行/正文链接块/媒体外开共用此入口）；其余仍走 WebView 壳
@@ -482,6 +485,46 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             }
         }
     }
+
+    /**
+     * 批 5（2027-01-01，审查报告 §三十八 38.2「链接怎么走」）：聚焦页官方模块里的一个链接去哪。判法是 ModuleLinks.classify
+     * （纯函数、有真值表），这里只做分流：帖子 / 板块 / 用户走应用里的页面；站内的网页进兼容壳；要登录而没登录的先进登录面；
+     * 站外的弹「外部链接」对话框（与网页里点站外链接同一个状态、同一张脸）；官方客户端独有的功能给一句说明。
+     * 登没登录与聚焦页拿到的是同一个来源（prefs.apiToken）。
+     */
+    fun openModuleLink(name: String, link: String) {
+        val loggedIn = prefs.apiToken.value.isNotBlank()
+        when (val t = io.github.deserthouse.sdgun.feature.feed.ModuleLinks.classify(link, loggedIn, name)) {
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.Thread -> openThread(t.tid, t.pid)
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.Board ->
+                navController.navigate("board/${t.fid}") { launchSingleTop = true }
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.User ->
+                navController.navigate("user/${t.uid}") { launchSingleTop = true }
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.SiteWeb -> {
+                webView.loadUrl(UrlRules.normalizeInternal(t.url))
+                openShell()
+            }
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.Login -> navController.navigate("login")
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.External -> state.externalLink = t.url
+            is io.github.deserthouse.sdgun.feature.feed.ModuleLink.AppOnly -> moduleNote = t.name
+            io.github.deserthouse.sdgun.feature.feed.ModuleLink.None -> {}
+        }
+    }
+
+    /**
+     * 批 5：板块速览列哪些——进过的板块（本机记的）+ 板块树里的名字（没带名字进来的板块要靠它补；缺省的七个的名字也从它来）。
+     * 每一条记录都有名字时不动板块树；动的话用取过一次的那份（BoardRepository 的缓存），取不到就只列有名字的
+     */
+    suspend fun quickBoardsNow(): List<io.github.deserthouse.sdgun.feature.feed.QuickBoard> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val recent = io.github.deserthouse.sdgun.feature.feed.RecentBoardsStore.load(appContext)
+            val names: Map<Long, String> =
+                if (recent.isNotEmpty() && recent.all { it.name.isNotBlank() }) emptyMap()
+                else runCatching {
+                    io.github.deserthouse.sdgun.data.repository.BoardRepository.fetchTreeCached()
+                }.getOrDefault(emptyList()).flatMap { it.boards }.associate { it.fid to it.name }
+            io.github.deserthouse.sdgun.feature.feed.quickBoards(recent) { names[it] }
+        }
 
     /**
      * 退出登录：撤掉本应用的登录，一并清掉应用内网页的登录信息。
@@ -540,6 +583,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val focusScope = rememberCoroutineScope()
     val focusVm = remember { FocusViewModel(FocusRepository(), focusScope) }
     var focusChannel by remember { mutableStateOf(FocusChannel.WUYU) }
+    // 批 5（2027-01-01，审查报告 §三十八）：聚焦页的官方模块（轮播、常用工具、横幅、公告），同样提到导航图之外持有——
+    // 从帖子 / 作者页回来时模块还在，不重取
+    val moduleStore = remember { io.github.deserthouse.sdgun.feature.feed.FocusModulesStore(focusScope) }
+    // 板块速览：进过一个板块记一笔之后让聚焦页重算（记在板块页的路由里）
+    var recentBoardsTick by remember { mutableIntStateOf(0) }
     // 批 4（频道一比一对齐官方）：一级页签各自记住最后看的那一路——换到别的页签再回来还是它；没看过的从第一路开始
     // （判法是 nextFeedOnTab，纯函数、有真值表）。也提到导航图之外持有：进帖子再返回时不复位
     val focusLastFeed = remember { androidx.compose.runtime.mutableStateMapOf<FocusTab, FocusChannel>() }
@@ -607,9 +655,23 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         composable("focus") {
             val vm = focusVm
             val channel = focusChannel
-            // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
-            LaunchedEffect(Unit) { vm.select(channel) }
+            // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）；批 5：模块同样只在第一次看到这个页签时取
+            LaunchedEffect(Unit) {
+                vm.select(channel)
+                moduleStore.ensureLoaded(channel.tab)
+            }
             val focusStatus by vm.status(channel).collectAsState()
+            // 批 5：这个页签的官方模块、登没登录（模块里 needlogin 的链接先去登录面）、板块速览
+            val focusModules by moduleStore.modules(channel.tab).collectAsState()
+            val focusModulesSettled by moduleStore.settled(channel.tab).collectAsState()
+            val focusToken by prefs.apiToken.collectAsState()
+            var quickBoards by remember(channel.tab) {
+                mutableStateOf<List<io.github.deserthouse.sdgun.feature.feed.QuickBoard>>(emptyList())
+            }
+            LaunchedEffect(channel.tab, recentBoardsTick) {
+                // 板块速览只在「聚焦」上（审查报告 38.2）
+                if (channel.tab == io.github.deserthouse.sdgun.feature.feed.FocusTab.FOCUS) quickBoards = quickBoardsNow()
+            }
             // 批 V2（A2）：页签行收尽时顶栏写「页签名 · 分类名」（focusShellTitle）。
             // 批 F：进页面 / 回来时的初值取自这个频道记着的收放（与列表位置同一处），回来那一帧标题就是对的
             var focusCollapsed by remember(channel) {
@@ -632,6 +694,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         val feed = io.github.deserthouse.sdgun.feature.feed.nextFeedOnTab(focusLastFeed[tab], tab)
                         focusChannel = feed
                         vm.select(feed)
+                        moduleStore.ensureLoaded(tab)
                     },
                     channels = FocusChannel.entries.filter { it.tab == channel.tab },
                     currentChannel = channel,
@@ -639,6 +702,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         focusChannel = ch
                         focusLastFeed[ch.tab] = ch
                         vm.select(ch)
+                        moduleStore.ensureLoaded(ch.tab)
                     },
                     onOpenTarget = { target ->
                     when (target) {
@@ -658,7 +722,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         null -> {}
                     }
                 },
-                    onRetry = { vm.load(channel) },
+                    // 下拉刷新 / 失败后的重试：信息流与模块一起重取（批 5，审查报告 38.2「缓存与刷新」）
+                    onRetry = {
+                        vm.load(channel)
+                        moduleStore.refresh(channel.tab)
+                    },
                     hasMore = focusStatus.hasMore,
                     loadingMore = focusStatus.appending,
                     onLoadMore = { vm.loadMore(channel) },
@@ -672,8 +740,20 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     firstPageGen = focusStatus.firstPageGen,
                     onCollapsedChange = { focusCollapsed = it },
                     foldStates = focusFoldStates,
+                    // 批 5：官方模块、板块速览、模块里链接的分流
+                    modules = focusModules,
+                    quickBoards = quickBoards,
+                    loggedIn = focusToken.isNotBlank(),
+                    onOpenModuleLink = { name, link -> openModuleLink(name, link) },
+                    onOpenQuickBoard = { b -> navController.navigate("board/${b.fid}?name=${Uri.encode(b.name)}") },
+                    loadAllTools = { moduleStore.allTools() },
+                    modulesSettled = focusModulesSettled,
                     modifier = Modifier.fillMaxSize(),
                 )
+                }
+                // 批 5：点了官方客户端独有的功能的那一句说明
+                moduleNote?.let { name ->
+                    io.github.deserthouse.sdgun.feature.feed.FocusModuleNote(name) { moduleNote = null }
                 }
             }
         }
@@ -737,6 +817,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 if (fid > 0L) {
                     if (boardVisited) bvm.ensureStarted(fid) else bvm.start(fid)
                     boardVisited = true
+                    // 批 5：进过这个板块记一笔（聚焦页的板块速览用）。没带名字的链接进来时名字记空的，显示时从板块树里补
+                    io.github.deserthouse.sdgun.feature.feed.RecentBoardsStore.record(
+                        appContext, fid, entry.arguments?.getString("name").orEmpty(),
+                    )
+                    recentBoardsTick++
                 }
             }
             if (fid <= 0L) {

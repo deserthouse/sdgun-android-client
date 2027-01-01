@@ -115,6 +115,18 @@ fun FocusPage(
     onCollapsedChange: (Boolean) -> Unit = {},
     /** 批 F（2027-01-01）：各频道「页签行收尽了没有 + 量到过的高度」，与 [listStates] 一样由调用方在导航图之外持有；不给则页面自持 */
     foldStates: Map<FocusChannel, FocusFoldState>? = null,
+    /** 批 5（2027-01-01，审查报告 §三十八）：这个页签的官方模块（轮播、常用工具、横幅、公告），画在页签行下面、信息流上面，跟信息流一起滚；没有就不画 */
+    modules: List<FocusModule> = emptyList(),
+    /** 板块速览（批 5）：一行板块 chips，在官方模块的下面 */
+    quickBoards: List<QuickBoard> = emptyList(),
+    /** 模块里的链接怎么走要看登没登录（needlogin 的先去登录面）；[onOpenModuleLink] 收到的是那一项的名字与原始地址，分流由调用方做 */
+    loggedIn: Boolean = false,
+    onOpenModuleLink: (name: String, link: String) -> Unit = { _, _ -> },
+    onOpenQuickBoard: (QuickBoard) -> Unit = {},
+    /** 「全部工具」面板的清单从哪取（不给 = 面板里一直是「加载失败」） */
+    loadAllTools: suspend () -> List<ModuleTool>? = { null },
+    /** 这个页签的模块落定了没有（到了、空了、取不到都算）：没落定之前卡到了也先画骨架（批 5，见 [waitForModules]） */
+    modulesSettled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // A24-04/R2：每频道独立滚动位置——keyed 子组合件承载（频道切换即切换组合节点，
@@ -131,6 +143,9 @@ fun FocusPage(
             firstPageGen = firstPageGen,
             onCollapsedChange = onCollapsedChange,
             fold = foldStates?.get(currentChannel),
+            modules = modules, quickBoards = quickBoards,
+            loggedIn = loggedIn, onOpenModuleLink = onOpenModuleLink, onOpenQuickBoard = onOpenQuickBoard,
+            loadAllTools = loadAllTools, modulesSettled = modulesSettled,
             modifier = modifier,
         )
     }
@@ -177,13 +192,31 @@ private fun FocusFeed(
     firstPageGen: Int = 0,
     onCollapsedChange: (Boolean) -> Unit = {},
     fold: FocusFoldState? = null,
+    modules: List<FocusModule> = emptyList(),
+    quickBoards: List<QuickBoard> = emptyList(),
+    loggedIn: Boolean = false,
+    onOpenModuleLink: (name: String, link: String) -> Unit = { _, _ -> },
+    onOpenQuickBoard: (QuickBoard) -> Unit = {},
+    loadAllTools: suspend () -> List<ModuleTool>? = { null },
+    modulesSettled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     // 调用方没给（预览 / 旧调用点）时自持一个
     val listState = listState ?: rememberLazyListState()
     // 下拉刷新成功时首页整个换了：列表原来停在最上面就从新的第一张卡看（追加下一页不动阅读位置）
     io.github.deserthouse.sdgun.core.designsystem.NewFirstPageFromTop(listState, firstPageGen)
+    // 批 5：「全部工具」面板开没开（面板是单独的窗口，画在这一页的里面）
+    var toolsSheetOpen by remember(currentChannel) { mutableStateOf(false) }
     val ui by state.collectAsState()
+    // 批 5（2027-01-02）：卡片等模块落定，最多 MODULE_WAIT_MS——模块是列表最上面的表头项，先出卡、后出模块会把整列推下去
+    // （浏览器的首页同一条规矩，pages.tsx）。只卡第一次：模块落定之后一直是真的；没有模块的页签一开始就是真的
+    var moduleWaitOver by remember(currentTab) { mutableStateOf(false) }
+    LaunchedEffect(currentTab, modulesSettled) {
+        if (!modulesSettled) {
+            kotlinx.coroutines.delay(MODULE_WAIT_MS)
+            moduleWaitOver = true
+        }
+    }
     // A28-03 单一壳（审查补漏）：频道条不再借 topBar 槽（与 TabShell 顶栏构成结构双槽）；
     // status inset 由 TabShell 顶栏（M3 TopAppBar 默认 windowInsets）承担——A6 装机验证布局
     Scaffold(
@@ -315,6 +348,11 @@ private fun FocusFeed(
                     is UiState.Stale<*> -> s.stale as List<NewsItem>
                     else -> (s as UiState.Refreshing<List<NewsItem>>).stale
                 }
+                if (waitForModules(modulesSettled, moduleWaitOver)) {
+                    // 批 5：卡到了、模块还没落定——骨架接着画（模块到了卡与模块一起出，不被推走）
+                    io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
+                        rows = 5, withMedia = true, modifier = Modifier.fillMaxSize())
+                } else {
                     // 刷新失败的提示占列表上方的一行（出现时列表整体下移，不盖住第一张卡）；重试在途时先让位给下拉指示器。
                     // 旧卡还在，所以是低强调的一条（批 V1-b 第 9 条），不用红底
                     val staleMessage = (s as? UiState.Stale<*>)?.error?.takeIf { !refreshing }
@@ -338,12 +376,23 @@ private fun FocusFeed(
                             padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
                             hasMore = hasMore, loadingMore = loadingMore, onLoadMore = onLoadMore,
                             onOpenAuthor = onOpenAuthor, listState = listState,
+                            modules = modules, quickBoards = quickBoards,
+                            loggedIn = loggedIn, onOpenModuleLink = onOpenModuleLink,
+                            onOpenQuickBoard = onOpenQuickBoard,
+                            onOpenAllTools = { toolsSheetOpen = true },
                         )
                     }
+                }
                 }
             }
         }
         }
+    }
+    if (toolsSheetOpen) {
+        FocusToolsSheet(
+            load = loadAllTools, loggedIn = loggedIn, onOpenLink = onOpenModuleLink,
+            onDismiss = { toolsSheetOpen = false },
+        )
     }
 }
 
@@ -358,6 +407,12 @@ private fun FeedList(
     onOpenAuthor: (Long) -> Unit = {},
     appendError: String? = null,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    modules: List<FocusModule> = emptyList(),
+    quickBoards: List<QuickBoard> = emptyList(),
+    loggedIn: Boolean = false,
+    onOpenModuleLink: (name: String, link: String) -> Unit = { _, _ -> },
+    onOpenQuickBoard: (QuickBoard) -> Unit = {},
+    onOpenAllTools: () -> Unit = {},
 ) {
     // B1-4：尾部预取（倒数 3 项进视口即自动加载）——「加载更多」钮降级为状态指示。
     // A-18：追加失败后自动预取停住，失败的页只由用户点「重试」再取
@@ -366,6 +421,18 @@ private fun FeedList(
         hasMore = hasMore && appendError == null,
         onLoadMore = onLoadMore,
     )
+    // 批 5：表头项（官方模块 + 板块速览）的项数变了——变多了、而列表原来停在最上面的，回到最上面把它们露出来（见 [revealHeaders]）
+    val headerCount = modules.size + if (quickBoards.isNotEmpty()) 1 else 0
+    var headerCountSeen by remember(listState) { mutableIntStateOf(headerCount) }
+    LaunchedEffect(headerCount) {
+        val before = headerCountSeen
+        headerCountSeen = headerCount
+        // 第一张可见的项按 key 认（LazyListItemInfo.key）：这一帧的布局还没量进去时它就是上一次量的那一张——两种时序下答案一样
+        val firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+        if (revealHeaders(before, headerCount, firstKey, listState.firstVisibleItemScrollOffset, items.firstOrNull()?.id)) {
+            listState.scrollToItem(0)
+        }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().padding(padding),
@@ -373,6 +440,17 @@ private fun FeedList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // 批 5（审查报告 §三十八 38.2）：官方模块与板块速览是列表的表头项——跟信息流一起滚，次序照站点的配置，key 用配置里的次序
+        modules.forEach { module ->
+            item(key = "module_${module.order}", contentType = "focus_module") {
+                FocusModuleItem(module, loggedIn, onOpenModuleLink, onOpenAllTools)
+            }
+        }
+        if (quickBoards.isNotEmpty()) {
+            item(key = "quick_boards", contentType = "focus_module") {
+                FocusQuickBoards(quickBoards, onOpen = onOpenQuickBoard)
+            }
+        }
         items(items, key = { it.id }) { item ->
             FeedCard(item, enabled = item.target != null, onOpenAuthor = onOpenAuthor) {
                 item.target?.let(onOpenTarget)
@@ -412,6 +490,25 @@ internal fun feedCardLayout(picCount: Int): FeedCardLayout = when {
  * 2026-12-10（独立复审 R5a-02）：注释原来写「还有几张没显示」，和算式 −2 对不上；按这里的口径统一，实现不变。
  */
 internal fun moreLabel(picCount: Int): String = if (picCount > 3) "+${picCount - 2}" else ""
+
+/**
+ * 表头项（批 5 的官方模块、板块速览）到了之后要不要回到最上面（纯函数，JVM 可测）。
+ * LazyColumn 按 key 保持位置：模块插在原来第一张卡的上面时，卡还钉在原处、模块留在屏幕上面——刷新之后模块多了、
+ * 或者模块的接口比 [MODULE_WAIT_MS] 还慢（卡等够了先出），不回到最上面就看不见它们。只在「表头变多了、而第一张可见的就是第一张卡、顶上一点没裁」时回：
+ * 那正是「原来停在最上面」（表头来了以后卡还是第一个可见项）；往下翻过的——第一张可见的是别的卡、或者第一张卡被裁了一截——不动。
+ * （2027-01-02 之前冷启动也是这条路：卡先出、模块后到再回上去，整列被推下去——现在卡等模块落定，见 [waitForModules]。）
+ */
+internal fun revealHeaders(headerBefore: Int, headerAfter: Int, firstKey: Any?, firstOffset: Int, firstCardKey: Any?): Boolean =
+    headerAfter > headerBefore && firstOffset == 0 && firstKey != null && firstKey == firstCardKey
+
+/** 卡片最多等模块多久（毫秒）：模块的接口卡住时卡照常先出（与浏览器首页的 INITIAL_BUDGET_MS 同一个数） */
+internal const val MODULE_WAIT_MS = 1500L
+
+/**
+ * 卡到了、模块还没落定：骨架接着画（模块到了卡与模块一起出，卡不被推走）——纯函数，JVM 列真值表。
+ * [waitOver] = 这一等用完了 [MODULE_WAIT_MS]。
+ */
+internal fun waitForModules(modulesSettled: Boolean, waitOver: Boolean): Boolean = !modulesSettled && !waitOver
 
 /**
  * 页签行随滚动收起的吃法（纯函数，JVM 可测；批 V2，审查报告 §三十四 34.3 A2）。

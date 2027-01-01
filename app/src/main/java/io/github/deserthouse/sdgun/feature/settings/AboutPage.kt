@@ -46,8 +46,9 @@ internal object AboutCopy {
         "本应用没有自己的服务器，自己不收集、不主动上传任何数据；登录凭据只保存在本机。" +
             "你主动发帖、回复、点赞、上传时，内容直接提交给论坛（图片和视频经七牛云转存）。" +
             "应用会连接的主机：\n" +
-            "· app.sdgun.com.cn、mag1.sdgun.net：论坛接口（列表、帖子、发帖与回复、用户、消息、资讯）\n" +
+            "· app.sdgun.com.cn、mag1.sdgun.net：论坛接口（列表、帖子、发帖与回复、用户、消息、资讯）与站内的网页（公告、每日任务这一类）\n" +
             "· bbs.sdgun.com.cn：论坛网页与帖子里的附件\n" +
+            "· shuidan.app1.magcloud.net：站方放在 magcloud 上的 H5 页面（聚焦页「常用工具」里的打卡签到等），在应用内的网页里打开\n" +
             "· picapp.sdgun.net、sdgun.ymgames.com.cn：图片（图片地址由接口给出，也可能来自别的图床）\n" +
             "· uc.qbox.me、upload.qiniup.com：发帖、回复时上传图片和视频要经过七牛云\n" +
             "· api.github.com：只在你点「检查更新」时发一次不带任何信息的请求\n" +

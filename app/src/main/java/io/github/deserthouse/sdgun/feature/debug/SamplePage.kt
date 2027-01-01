@@ -68,6 +68,9 @@ fun SamplePage(modifier: Modifier = Modifier) {
         androidx.compose.runtime.mutableStateOf<io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.Entry?>(null)
     }
     var historyTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // 批 5：「全部工具」面板、点了官方客户端独有功能的那句说明
+    var moduleSheetOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var moduleNoteSample by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -271,9 +274,46 @@ fun SamplePage(modifier: Modifier = Modifier) {
                         SampleData.TIPS_LONG, open = false, onToggle = {}, modifier = Modifier.testTag("sample_tips_closed"),
                     )
                     io.github.deserthouse.sdgun.feature.thread.PublishTipsCard(
-                        SampleData.TIPS_LONG, open = true, onToggle = {}, modifier = Modifier.testTag("sample_tips_open"),
+                    SampleData.TIPS_LONG, open = true, onToggle = {}, modifier = Modifier.testTag("sample_tips_open"),
                     )
                 }
+            }
+        }
+
+        // ── 批 5（审查报告 §三十八 38.3）的样本：聚焦页的官方模块，合成数据、图是本地色块 ──
+        item(key = "h_modules") { SampleHeading("聚焦页的官方模块", "heading_modules") }
+        item(key = "module_carousel") {
+            Sample("轮播：三张、每 3 秒翻一页；链接在站外的那两张右上角写「广告」", "module_carousel") {
+                io.github.deserthouse.sdgun.feature.feed.FocusCarousel(SampleData.carousel, onOpenLink = { _, _ -> })
+            }
+        }
+        item(key = "module_tools") {
+            Sample("常用工具：四个 +「全部」（点开是面板）", "module_tools") {
+                io.github.deserthouse.sdgun.feature.feed.FocusTools(
+                    SampleData.tools, loggedIn = false, onOpenLink = { _, _ -> }, onOpenAllTools = { moduleSheetOpen = true },
+                )
+            }
+        }
+        item(key = "module_banner") {
+            Sample("横幅：一条图，高是宽的 1/5（style 5）", "module_banner") {
+                io.github.deserthouse.sdgun.feature.feed.FocusBanner(SampleData.banner) {}
+            }
+        }
+        item(key = "module_notice") {
+            Sample("公告：一条一行，三条轮着每 3 秒上滚", "module_notice") {
+                io.github.deserthouse.sdgun.feature.feed.FocusNotice(SampleData.notice) {}
+            }
+        }
+        item(key = "module_boards") {
+            Sample("板块速览：一行板块 chips", "module_boards") {
+                io.github.deserthouse.sdgun.feature.feed.FocusQuickBoards(SampleData.quickBoards) {}
+            }
+        }
+        item(key = "module_note") {
+            Sample("点了官方客户端独有的功能：一句说明", "module_note") {
+                androidx.compose.material3.Button(
+                    onClick = { moduleNoteSample = true }, modifier = Modifier.padding(12.dp).testTag("sample_module_note_open"),
+                ) { Text("打开说明（样本）") }
             }
         }
     }
@@ -311,6 +351,16 @@ fun SamplePage(modifier: Modifier = Modifier) {
                 undoTick = historyTick,
             )
         }
+    }
+    // 批 5：「全部工具」面板（13 项假工具，其中「关注动态」是官方客户端独有的）与点了它的说明
+    if (moduleSheetOpen) {
+        io.github.deserthouse.sdgun.feature.feed.FocusToolsSheet(
+            load = { SampleData.toolsAll }, loggedIn = false, onOpenLink = { _, _ -> },
+            onDismiss = { moduleSheetOpen = false },
+        )
+    }
+    if (moduleNoteSample) {
+        io.github.deserthouse.sdgun.feature.feed.FocusModuleNote("关注动态") { moduleNoteSample = false }
     }
 }
 
@@ -360,6 +410,65 @@ internal object SampleData {
         io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.Entry(9002, "样本二：中间看过的那一帖", 1793284300L),
         io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.Entry(9001, "样本一：最早看过的那一帖", 1793284200L),
     )
+
+    /** 聚焦页官方模块的样本（批 5）：合成数据，图是本地色块；链接的几种形态照 2027-01-01 从站点取到的那几份 */
+    private fun slide(id: Int, title: String, link: String) =
+        io.github.deserthouse.sdgun.feature.feed.CarouselItem(id.toString(), title, "sample://carousel/$id", link)
+
+    /** 轮播位：style 2、show_type_select 1 → 5:16（ratio 是宽比高）。第二、三张的链接在站外，要写「广告」 */
+    val carousel = io.github.deserthouse.sdgun.feature.feed.FocusModule.Carousel(
+        0, "sample_place", 16f / 5f, listOf(
+            slide(1, "站内的一张：链到帖子", "https://mag1.sdgun.net/mag/circle/v1/forum/threadViewPage?tid=4430255"),
+            slide(2, "站外的一张：写「广告」", "https://www.example.com/shop"),
+            slide(3, "第三张：也是站外", "https://s.wsxc.cn/j2QmY4"),
+        ),
+    )
+
+    /** 常用工具的四个：两种要登录的、一种站内的网页（都没登录） */
+    val tools = io.github.deserthouse.sdgun.feature.feed.FocusModule.Tools(
+        1, listOf(
+            io.github.deserthouse.sdgun.feature.feed.ModuleTool("打卡签到", "sample://tool/1", "https://shuidan.app1.magcloud.net/mag/addon/v1/sign/signView?needlogin=1"),
+            io.github.deserthouse.sdgun.feature.feed.ModuleTool("每日任务", "sample://tool/2", "/mag/user/v1/user/task?needlogin=1"),
+            io.github.deserthouse.sdgun.feature.feed.ModuleTool("歼敌删帖", "sample://tool/3", "http://bbs.sdgun.com.cn/plugin.php?id=zimucms_shantie"),
+            io.github.deserthouse.sdgun.feature.feed.ModuleTool("歼敌商城", "sample://tool/4", "/mag/addon/v1/mall/home?needlogin=1"),
+        ),
+    )
+
+    /** 横幅：style 5 → 高是宽的 1/5 */
+    val banner = io.github.deserthouse.sdgun.feature.feed.FocusModule.Banner(
+        2, "sample://banner/1", 5f, "/mag/circle/v1/forum/threadViewPage?tid=1505390",
+    )
+
+    /** 公告：三条，第二条的标题长（一行里省略） */
+    val notice = io.github.deserthouse.sdgun.feature.feed.FocusModule.Notice(
+        3, "sample://notice/icon", listOf(
+            io.github.deserthouse.sdgun.feature.feed.NoticeItem("1", "第一条公告的标题：站点维护通知", "https://mag1.sdgun.net/mag/circle/v1/forum/threadViewPage?tid=4558253"),
+            io.github.deserthouse.sdgun.feature.feed.NoticeItem("2", "第二条：这是一个特别长的公告标题，看它在一行里省略的样子", "https://mag1.sdgun.net/mag/circle/v1/forum/threadViewPage?tid=4464004"),
+            io.github.deserthouse.sdgun.feature.feed.NoticeItem("3", "第三条公告", "https://mag1.sdgun.net/mag/circle/v1/forum/threadViewPage?tid=3965204"),
+        ),
+    )
+
+    /** 板块速览的七个（名字是编的，只看版式） */
+    val quickBoards = (1..7).map { i ->
+        io.github.deserthouse.sdgun.feature.feed.QuickBoard(150L + i, "板块示例" + "一二三四五六七"[i - 1])
+    }
+
+    /** 「全部工具」面板的 13 项：站点 14 项去掉「全部工具」自己的样子；四项是官方客户端独有的（shuidan:// 的其余形态） */
+    val toolsAll: List<io.github.deserthouse.sdgun.feature.feed.ModuleTool> = listOf(
+        "版规" to "https://mag1.sdgun.net/mag/circle/v1/forum/threadViewPage?tid=51231&needlogin=1",
+        "歼敌删帖" to "http://bbs.sdgun.com.cn/plugin.php?id=zimucms_shantie",
+        "关注动态" to "shuidan://friendTimeline?needlogin=1",
+        "改用户名" to "http://bbs.sdgun.com.cn/plugin.php?id=zimucms_gaiming",
+        "名人榜" to "http://bbs.sdgun.com.cn/plugin.php?id=fn_ranking&m=list&rid=6",
+        "打卡签到" to "https://shuidan.app1.magcloud.net/mag/addon/v1/sign/signView?needlogin=1",
+        "萌新入坑" to "/mag/circle/v1/forum/threadViewPage?tid=1505390",
+        "附近频道" to "shuidan://nearby?needlogin=1",
+        "每日任务" to "/mag/user/v1/user/task?needlogin=1",
+        "官方群聊" to "shuidan://channelList?channel_id=10&needlogin=1",
+        "歼敌充值" to "/mag/user/v1/gradeScore/scoreTopUp?needlogin=1",
+        "歼敌商城" to "/mag/addon/v1/mall/home?needlogin=1",
+        "卡包" to "shuidan://cardwallet?needlogin=1",
+    ).mapIndexed { i, (title, link) -> io.github.deserthouse.sdgun.feature.feed.ModuleTool(title, "sample://toolall/$i", link) }
 }
 
 @Composable
