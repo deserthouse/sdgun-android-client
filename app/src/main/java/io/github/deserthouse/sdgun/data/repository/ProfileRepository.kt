@@ -381,6 +381,13 @@ object ProfileRepository {
     private fun firstHttp(o: JSONObject, vararg keys: String): String? =
         keys.firstNotNullOfOrNull { k -> o.optString(k).takeIf { it.startsWith("http") } }
 
+    /**
+     * 收藏行里的帖子编号：link 里 `tid=` 后面的数字（userCollectList 的行带的是这个帖子的网页地址）；认不出 = 0。
+     * 纯函数。批 F（独立复审 R8-07）：帖子页的「已收藏」从这里对——收藏列表取到了，这些帖子就是收藏过的。
+     */
+    fun collectTid(link: String?): Long =
+        Regex("[?&]tid=(\\d+)").find(link.orEmpty())?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+
     /** R1（A2-1）收藏行（userCollectList：id/title/pic/catName/key/link/createTimeStr/name） */
     data class CollectRow(
         val key: String,
@@ -619,8 +626,9 @@ object ProfileRepository {
         } catch (e: Exception) { null }
     }
 
+    /** 带身份的请求头只有一处（SdApi.identityUa，批 F）：原来这里抄的是抓包里的一串常量，所有安装共用一个设备号 */
     private fun magappxUa(token: String): String =
-        "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
+        io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token)
 
     /** A70-05：官方 getUserInfo 走 POST form（nextclient auth.ts 已验证路径）；GET 无 id 不可用 */
     private fun postForm(url: String, token: String, form: String): String? {

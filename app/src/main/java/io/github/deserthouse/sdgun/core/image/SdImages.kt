@@ -188,20 +188,24 @@ object SdImages {
 
     private fun fetch(url: String, maxEdge: Int): Bitmap? {
         val t0 = android.os.SystemClock.elapsedRealtime()
-        val bmp = fetchInner(url, maxEdge)
+        val got = fetchInner(url, maxEdge)
+        val bmp = got?.bitmap
         // 调试包：每次取图记一行（结果、耗时、主机、地址），上机探针量「图多久到齐」用，排查时也靠它分清取的是哪一张；
-        // 失败那行本来就带地址。正式包不记
+        // 失败那行本来就带地址。正式包不记。批 F 起末尾多两项：正文的字节数、取的是不是图床缩过的那一份
         if (io.github.deserthouse.sdgun.BuildConfig.DEBUG) {
             android.util.Log.d(
                 "SdImages",
                 "done ${if (bmp != null) "ok" else "fail"} ${android.os.SystemClock.elapsedRealtime() - t0}ms " +
-                    runCatching { java.net.URL(url).host }.getOrDefault("?") + " " + url.take(90),
+                    runCatching { java.net.URL(url).host }.getOrDefault("?") + " " + (got?.url ?: url).take(140) +
+                    (if (got != null) " bytes=${got.bytes}" else "") + (if (got?.resized == true) " resized" else ""),
             )
         }
         return bmp
     }
 
-    private fun fetchInner(url: String, maxEdge: Int): Bitmap? = try {
+    private class Fetched(val bitmap: Bitmap, val bytes: Int, val url: String, val resized: Boolean)
+
+    private fun fetchInner(url: String, maxEdge: Int): Fetched? = try {
         if (debugFailNext > 0) {
             debugFailNext--
             // 这份故障已经在活着的进程里用上了，落盘的那份只留给「注入后冷启」的情况，用掉就删
@@ -211,25 +215,76 @@ object SdImages {
             throw java.io.IOException("debug fault")
         }
         val conn = openImageConnection(url, 8000, 12000, UA)
-        try {
-            if (conn.responseCode >= 400) {
-                null
-            } else {
-                val bytes = conn.inputStream.use { it.readBytes() }
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val opts = android.graphics.BitmapFactory.Options().apply {
-                    inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
-                }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            }
-        } finally {
+        // 大图（批 F，K 项）：先只看响应头里的正文长度，到线就断开、改取向图床要缩好的那一份——原地址的正文一个字节都没读。
+        // 缩过的那一份取不到（响应码不对、读到一半断了）就退回原地址
+        val alt = if (conn.responseCode >= 400) null else resizedUrlForLargeImage(url, conn.contentLengthLong, maxEdge)
+        if (alt == null) {
+            readAndDecode(conn, url, maxEdge, resized = false)
+        } else {
             conn.disconnect()
+            val small = runCatching {
+                readAndDecode(openImageConnection(alt, 8000, 12000, UA), alt, maxEdge, resized = true)
+            }.getOrNull()
+            small ?: readAndDecode(openImageConnection(url, 8000, 12000, UA), url, maxEdge, resized = false)
         }
     } catch (e: Exception) {
         android.util.Log.d("SdImages", "fetch fail ${url.take(90)} -> ${e.javaClass.simpleName}: ${e.message}")
         null
     }
+
+    /** 从打开的连接读正文、按 [maxEdge] 解码；用完断开。响应码 ≥ 400 返回 null */
+    private fun readAndDecode(
+        conn: java.net.HttpURLConnection,
+        target: String,
+        maxEdge: Int,
+        resized: Boolean,
+    ): Fetched? = try {
+        if (conn.responseCode >= 400) {
+            null
+        } else {
+            val bytes = conn.inputStream.use { it.readBytes() }
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val opts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight, maxEdge)
+            }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            bmp?.let { Fetched(it, bytes.size, target, resized) }
+        }
+    } finally {
+        conn.disconnect()
+    }
+
+    /** 支持按地址参数现缩一份的两个图床（都是七牛；2027-01-01 在宿主上量的：`imageView2/0/w/N/h/N` = 等比缩到 N×N 以内、
+     *  不裁剪、小图不放大——640×7075 的长图缩到 65×719、548 KB 变 12.8 KB；64×28 的小图原样）。头像主机与站内附件不认 */
+    private val RESIZABLE_IMAGE_HOSTS = setOf("picapp.sdgun.net", "sdgun.ymgames.com.cn")
+
+    /** 缩略图的正文超过这个字节数的，改取向图床要缩好的那一份（列表现有的图多在几十到几百 KB，长图、原图直出的才过线） */
+    const val LARGE_IMAGE_BYTES = 500_000L
+
+    /** 只给缩略图一档用（头像、封面、表情、卡片的图，边长不超过 512）；更大的边不替用户省这个 */
+    private const val RESIZE_MAX_EDGE = 512
+
+    /**
+     * 大图缩略图的取法（纯函数，JVM 可测）。图床认缩图参数、是缩略图一档、响应头给的正文长度到 [LARGE_IMAGE_BYTES] 时，
+     * 返回同一张图缩到 (2·[maxEdge]−1)×(2·[maxEdge]−1) 以内的地址；其余情况返回 null（照原地址取）。
+     * 为什么是 2 倍减 1：原来整张取回来按 [sampleSize] 解出来的最长边落在 [maxEdge, 2·maxEdge) 里；缩过的图最长边
+     * 不超过 2·maxEdge−1，[sampleSize] 对它不再往小里采样，解出来的不比原来的差，占的内存也不超过原来的上界。
+     * 正文长度不知道（没有 Content-Length）、地址上已经带过缩图参数、别的图床：都不管。
+     */
+    fun resizedUrlForLargeImage(url: String, contentLength: Long, maxEdge: Int): String? {
+        if (contentLength < LARGE_IMAGE_BYTES || maxEdge <= 0 || maxEdge > RESIZE_MAX_EDGE) return null
+        if ("imageView2" in url || "imageMogr2" in url) return null
+        val u = runCatching { java.net.URL(url) }.getOrNull() ?: return null
+        if (u.host !in RESIZABLE_IMAGE_HOSTS) return null
+        // 只认图片的扩展名：同一个图床也放视频（接口的行里就有几 MB 的 mp4），给视频地址缀上缩图参数取不回来
+        val path = u.path.lowercase()
+        if (IMAGE_EXTENSIONS.none { path.endsWith(it) }) return null
+        val n = 2 * maxEdge - 1
+        return url + (if ('?' in url) "&" else "?") + "imageView2/0/w/$n/h/$n"
+    }
+
+    private val IMAGE_EXTENSIONS = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif")
 
     /**
      * 打开图片连接并跟完跳转，返回最后一站的连接（调用方读响应码和正文，用完 disconnect）。

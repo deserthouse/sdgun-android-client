@@ -488,6 +488,19 @@ fun RichText(
 internal fun hasFloorSubline(floor: ThreadRepository.Floor): Boolean =
     listOfNotNull(floor.medalUrl, floor.certUrl, floor.groupIcoUrl, floor.ipLocation).any { it.isNotBlank() }
 
+/**
+ * 楼层上点赞按钮的字（纯函数，JVM 可测；批 F 抽出来）：在途「…」、失败「赞失败」、待核对「待核对」；其余看赞过没有——
+ * 赞过写「已赞 N · 取消」、没赞过写「赞 N」。原来只有这一页里刚赞成功的（Done）才写「已赞」，进来时读回的（站方说了、
+ * 或本机记下来的）是 Idle，字还写着「赞」（数字倒加了 1）——上机 L3 读出来的
+ */
+internal fun likeLabel(phase: WriteUiPhase, applauded: Boolean, count: Int?): String = when (phase) {
+    WriteUiPhase.Pending -> "…"
+    WriteUiPhase.Failed -> "赞失败"
+    WriteUiPhase.Verify -> "待核对"
+    WriteUiPhase.Done, WriteUiPhase.Idle ->
+        ((if (applauded) "已赞" else "赞") + (count?.let { " $it" } ?: "") + (if (applauded) " · 取消" else ""))
+}
+
 /** 楼层卡（A70-04 块化）：楼层号+作者+内容块（图文交错）+时间/赞（G4 点赞按钮化）。 */
 @Composable
 fun FloorCard(
@@ -634,13 +647,9 @@ fun FloorCard(
                 modifier = Modifier.scale(applaudScale),
             ) {
                 Text(
-                    when (applaudState.phase) {
-                        WriteUiPhase.Pending -> "…"
-                        WriteUiPhase.Done -> if (applauded) "已赞 ${count ?: ""} · 取消".trim() else "赞 ${count ?: ""}".trim()
-                        WriteUiPhase.Failed -> "赞失败"
-                        WriteUiPhase.Verify -> "待核对"
-                        WriteUiPhase.Idle -> "赞 ${count ?: ""}".trim()
-                    },
+                    // 批 F（2027-01-01）：字只看赞过没有，不看这一页里点没点过——进来时从站方 / 本机记下来的读回的「已赞」
+                    // 原来只在 Done（这一页里刚赞成功）时才写「已赞」，再进来读回了却还写着「赞」（数字倒加了 1）
+                    likeLabel(applaudState.phase, applauded, count),
                     style = MaterialTheme.typography.labelSmall,
                 )
             }

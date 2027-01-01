@@ -56,6 +56,16 @@ class WebState {
     var destroyed: Boolean = false
         internal set
 
+    /**
+     * 当前在用的 WebView 实例（批 F，2027-01-01；独立复审 R7-23）。组合里读它——渲染进程退出之后 Activity 换一个新实例
+     * （见 [onRendererGone]），界面跟着换过去。Activity onCreate 放第一个进来。
+     */
+    var webView by mutableStateOf<WebView?>(null)
+        internal set
+
+    /** 网页的渲染进程退出时由 WebViewClient 调（主线程）：Activity 在这里换实例 */
+    var onRendererGone: (() -> Unit)? = null
+
     /** 组合层注册的清理钩子（SV-2：释放 enrich 线程池等），onDestroy 触发 */
     var onCleared: (() -> Unit)? = null
 
@@ -202,6 +212,11 @@ fun createForumWebView(
                 view: WebView, request: WebResourceRequest,
             ): Boolean {
                 val url = request.url.toString()
+                // 批 F：调试包里放行 chrome://crash——上机检查用它让渲染进程退出，验「应用不关、换实例接着用」。
+                // 正式包里 chrome:// 开头的照旧走下面当应用间地址处理（打不开，静默）
+                if (url.startsWith("chrome://") &&
+                    (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                ) return false
                 return when (val v = UrlRules.classify(url)) {
                     is UrlRules.Verdict.Internal -> {
                         val normalized = UrlRules.normalizeInternal(url)
@@ -253,6 +268,18 @@ fun createForumWebView(
                 // S-3：保留旧标题直到 onPageFinished 覆写，消除导航间标题闪烁
                 syncNavigationState(view, url)
                 webLog("started gen=${state.navGeneration}")
+            }
+
+            /**
+             * 网页的渲染进程退出了（被系统回收，或者页面把它崩掉）。批 F（2027-01-01；独立复审 R7-23）。
+             * 不处理 = 系统把整个应用结束——用户正看着原生页，应用忽然就没了。返回 true 表示应用自己接管：
+             * 这个实例不能再碰，交给 Activity 换一个新的、接着显示原来那一页（[WebState.onRendererGone]）。
+             * 调试包里给 WebView 加载 chrome://crash 就能走到这里。
+             */
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                webLog("renderer gone crashed=${detail.didCrash()}")
+                if (!state.destroyed) state.onRendererGone?.invoke()
+                return true
             }
 
             /** 取证日志（2026-12-06）：页面加载各回调的先后。列表增强（EnrichBridge）的结果按导航代次决定回填还是丢弃，

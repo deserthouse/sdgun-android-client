@@ -100,6 +100,12 @@ class FocusViewModel(
      */
     fun load(channel: FocusChannel) {
         if (!busy.getValue(channel)!!.compareAndSet(false, true)) return
+        // 调试包：每次刷新记一行——下拉刷新有没有触发，上机探针靠这一行数（正式包不记）。
+        // JVM 单测（调试变体，DEBUG 也是 true）里没有 android.util.Log，不包一层就是「not mocked」（FocusFailureStatesTest、
+        // ChannelAlignmentTest 走这条路径，2027-01-01 出 2.9.1 的包时 15 条红在这里）
+        if (io.github.deserthouse.sdgun.BuildConfig.DEBUG) {
+            runCatching { android.util.Log.d("SDFocus", "refresh $channel hadItems=${itemsOf(channel)?.size ?: 0}") }
+        }
         setStatus(channel) { copy(refreshing = true) }
         scope.launch {
             val result = try {

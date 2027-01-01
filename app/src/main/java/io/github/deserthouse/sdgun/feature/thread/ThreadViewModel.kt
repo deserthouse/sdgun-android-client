@@ -27,6 +27,8 @@ class ThreadViewModel(
         { tid, page, desc, aid -> ThreadRepository.fetchFloors(tid, page, desc, aid) },
     /** 跳楼轮询间隔（测试注入 1ms；生产 50ms） */
     private val jumpPollMs: Long = 50,
+    /** 等首屏的上限（毫秒；跳楼扫描与回复后的翻页共用）：到了就不等了，报「第 1 页没加载出来」。请求自己有超时，正常用不到 */
+    private val jumpWaitMs: Long = 60_000,
 ) {
 
     var opState by androidx.compose.runtime.mutableStateOf<UiState<ThreadRepository.ThreadOP>>(UiState.InitialLoading)
@@ -118,6 +120,42 @@ class ThreadViewModel(
 
     /** 失败态恢复：按当前筛选重拉楼层（A24-06：失败可操作） */
     fun retryFloors(tid: Long) = restartFloors(tid)
+
+    /**
+     * 回复成功之后楼层怎么摆（批 F，2027-01-01；独立复审 R2-15）。原来一律清空、从第 1 页重拉：
+     * 倒序（新的在前）没问题——新回复就在第 1 页的最上面；正序的长帖里新回复在最后一页的最下面，回到第 1 页
+     * 等于回复「没了」，刚才读到哪里也丢了。现在：
+     * - 倒序：照旧回第 1 页（新回复就在那儿的最上面）；
+     * - 正序：重取之后翻到最后一页、停在那一页的最后一楼（单页帖直接停到最后一楼）。
+     * 站方要过一会儿才把新回复列出来的时候，停的是它前面那一楼——下拉一下就有。
+     * 中途换了排序 / 只看楼主、或者又去跳楼，这一趟就作废（与翻页同一个序号）。
+     */
+    fun afterReply(tid: Long) {
+        restartFloors(tid)
+        if (descending) return
+        jumpJob?.cancel()
+        val seq = jumpSeq.incrementAndGet()
+        val g = gen.get()
+        jumpState = JumpState.Searching(null, null, 1, 0)
+        jumpJob = scope.launch {
+            val waitStart = System.currentTimeMillis()
+            while (floorsState is UiState.InitialLoading && gen.get() == g) {
+                if (jumpSeq.get() != seq) return@launch
+                if (System.currentTimeMillis() - waitStart >= jumpWaitMs) break
+                kotlinx.coroutines.delay(jumpPollMs)
+            }
+            if (jumpSeq.get() != seq) return@launch
+            if (gen.get() != g) { jumpState = JumpState.Idle; return@launch }  // 等着的时候换了排序 / 只看楼主：这一趟作废，别停在「正在定位」
+            when {
+                floorsState !is UiState.Data<*> -> jumpState = JumpState.Idle  // 没取到：首屏自己的失败态带重试
+                floorTotal <= 1 -> {
+                    jumpState = JumpState.Idle
+                    pendingLocate = floors.lastOrNull()?.pid
+                }
+                else -> pageScan(tid, floorTotal, seq, toEnd = true)
+            }
+        }
+    }
 
     /** WP5：Footer.Failed 的重试（重取失败页，非全量重启） */
     fun retryFooter(tid: Long) {
@@ -253,15 +291,30 @@ class ThreadViewModel(
         val g = gen.get()
         paging.set(true)
         try {
-            // 等首屏就绪（restartFloors 是异步的）
-            var waits = 0
-            while (floorsState is UiState.InitialLoading && gen.get() == g && waits < 200) {
-                kotlinx.coroutines.delay(jumpPollMs); waits++
+            // 等首屏就绪。批 F（2027-01-01，独立复审 R2-09）：原来最多等 10 秒（200 × 50 毫秒），首屏没到就按「没找到」报——
+            // 慢网下首屏超过 10 秒才到，明明在第 1 页上的那一楼被报成「未找到目标楼层」，首屏到了也不改口。
+            // 现在：首屏还在取就一直等——取到、取失败、楼层被别处换掉，这几种都会醒（请求自己有超时，不会等不完）；
+            // 只留一个很宽的上限（[jumpWaitMs]，默认一分钟），到了就报「第 1 页没加载出来」，不报「未找到」
+            val waitStart = System.currentTimeMillis()
+            while (floorsState is UiState.InitialLoading && gen.get() == g) {
+                if (jumpSeq.get() != seq) return
+                if (System.currentTimeMillis() - waitStart >= jumpWaitMs) break
+                kotlinx.coroutines.delay(jumpPollMs)
             }
             if (jumpSeq.get() != seq) return
             if (gen.get() != g) { jumpState = JumpState.Idle; return }  // 楼层被换掉（用户改了排序等）：不再找，也别停在「正在定位」
             if (floorsState !is UiState.Data<*> && floorsState !is UiState.Empty) {
-                jumpState = JumpState.NotFound(targetPid, targetFloor); return
+                // 第 1 页没出来：是页面没加载出来，不是这一楼不存在（首屏自己的失败态带重试）
+                jumpState = JumpState.PageFailed(1); return
+            }
+            // 首屏到了先在已经取到的楼层里找（批 F，R2-09 的后半）：目标在第 1 页上时（跳到前几楼、进帖时带的楼层号）
+            // 原来不查、直接从第 2 页往后扫，第 1 页上的那一楼永远「未找到」
+            floors.firstOrNull {
+                it.pid == targetPid || (targetFloor != null && it.floor == targetFloor)
+            }?.let { hit ->
+                jumpState = JumpState.Idle
+                pendingLocate = hit.pid
+                return
             }
             // 逐页直取（首屏已含 p1；从 p2 开始），按用户当前的排序
             var page = floorPage + 1
@@ -342,8 +395,9 @@ class ThreadViewModel(
         pendingLocate = floors.firstOrNull { it.page == page }?.pid
     }
 
-    /** 逐页加载到目标页。扫描期间「加载更多」被挡住（同一个 paging 闸），结束前把尾行状态摆回去。 */
-    private suspend fun pageScan(tid: Long, target: Int, seq: Int) {
+    /** 逐页加载到目标页。扫描期间「加载更多」被挡住（同一个 paging 闸），结束前把尾行状态摆回去。
+     *  [toEnd]：停到那一页的最后一楼（回复成功之后的翻页用），否则照常停在那一页的第一楼 */
+    private suspend fun pageScan(tid: Long, target: Int, seq: Int, toEnd: Boolean = false) {
         val g = gen.get()
         var lastGood = floorPage
         var failedPage = 0
@@ -396,7 +450,7 @@ class ThreadViewModel(
         }
         if (jumpSeq.get() != seq) return
         // 先定位、再报结果：「第 N 页没加载出来」一出现，定位就已经摆好（两步之间不留可见的中间态）
-        locatePage(lastGood)
+        if (toEnd) pendingLocate = floors.lastOrNull()?.pid else locatePage(lastGood)
         if (failedPage > 0) jumpState = JumpState.PageFailed(failedPage)
         else if (jumpState is JumpState.Searching) jumpState = JumpState.Idle
     }

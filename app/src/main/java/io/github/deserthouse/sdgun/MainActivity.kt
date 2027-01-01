@@ -140,17 +140,36 @@ class MainActivity : ComponentActivity() {
         // AV-01：WebView 必须 Activity Context——applicationContext 构建的实例缺窗口 token，
         // 站方原生 select 弹层（SelectPopup.show）全部 BadTokenException
         webView = createForumWebView(this, state, startUrl = null)
+        state.webView = webView
+        // 批 F（2027-01-01；独立复审 R7-23）：网页的渲染进程退出了（onRenderProcessGone，ForumWebView 里接的）——
+        // 原来没处理，系统会把整个应用结束。现在换一个新实例、接着显示原来那一页。
+        // 旧的不能再用：先停掉它上面的桥，从界面上摘下来销毁；网页的后退历史跟它一起没了
+        state.onRendererGone = {
+            val old = webView
+            val url = state.currentUrl.takeIf { it.startsWith("http") } ?: UrlRules.HOME
+            state.onCleared?.invoke()
+            runCatching { (old.parent as? android.view.ViewGroup)?.removeView(old) }
+            runCatching { old.stopLoading(); old.destroy() }
+            webView = createForumWebView(this, state, startUrl = null)
+            state.webView = webView
+            webView.loadUrl(url)
+        }
         restored?.let { webView.restoreState(it) }
         if (webView.copyBackForwardList().size == 0) {
             if (!handleViewIntent(intent)) {
                 webView.loadUrl(UrlRules.HOME)
             }
         }
+        // 进程被系统结束之后带着存下来的状态重建、这时外部又送来一条链接（独立复审 R8-04「链接会被丢」）：2027-01-01 在设备上
+        // 量过（Android 16，`am kill` 之后分别点 https 与 shuidan:// 两种形态各两趟）——系统重建这个实例之后照样经 onNewIntent
+        // 把新链接送进来，两种都开了，没有丢。这里不需要另处理（在 onCreate 里再处理一遍会与 onNewIntent 重复）
 
         // S1-9：调试桥可经设置页关闭（默认开）；release 构建永不注册
         val prefs = AppPrefs(applicationContext)
         // A70-03：会话单入口初始化（登录/退出唯一写路=SessionStore.onLogin/onLogout）
         io.github.deserthouse.sdgun.core.session.SessionManager.init(prefs)
+        // 批 F：赞过 / 收藏过的记录接上偏好文件（WriteMemory）
+        io.github.deserthouse.sdgun.core.model.WriteMemories.init(applicationContext)
         val debugBridgeEnabled = prefs.debugBridge.value
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 && debugBridgeEnabled) {
             debugJsReceiver = object : BroadcastReceiver() {
@@ -217,6 +236,9 @@ class MainActivity : ComponentActivity() {
                         // kind 填 fill = 夹具按 2.6.1 及以前的画法画（上机检查的反例）
                         "tallimage" -> io.github.deserthouse.sdgun.feature.thread.TallImageFixture
                             .set(if (kind == null || kind == "off") 0 else count, legacyDraw = kind == "fill")
+                        // 批 F：让网页的渲染进程退出（加载 chrome://crash，调试包里 ForumWebView 放行它）——
+                        // 上机检查「渲染进程退出后应用不关、换实例接着用」用
+                        "renderer" -> runOnUiThread { state.webView?.loadUrl("chrome://crash") }
                         else -> io.github.deserthouse.sdgun.data.repository.NewsRepository.setFault(kind, count)
                     }
                 }
@@ -246,7 +268,8 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.foundation.layout.Box(
                     androidx.compose.ui.Modifier.semantics { testTagsAsResourceId = true },
                 ) {
-                    AppRoot(prefs, state, webView)
+                    // 批 F：组合里读 state.webView——渲染进程退出之后 Activity 换了实例，下面的都跟着换
+                    state.webView?.let { AppRoot(prefs, state, it) }
                 }
             }
         }
@@ -407,7 +430,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val colorScheme = MaterialTheme.colorScheme
     val rootView = LocalView.current
     val appContext = LocalContext.current
-    LaunchedEffect(colorScheme, webTheme) {
+    // 批 F：webView 也是键——渲染进程退出之后换了实例，底色和页面脚本要给新实例再来一遍
+    LaunchedEffect(colorScheme, webTheme, webView) {
         state.webThemeEnabled = webTheme
         webView.setBackgroundColor(colorScheme.background.toArgb())
         // 主题开关关着时页面里也要有脚本的定义：相册点击、裂图处理不随开关停用（批 A2 ⑨）
@@ -430,7 +454,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             ctrl.setSystemBarsAppearance(if (lum >= 128) mask else 0, mask)
         }
     }
-    LaunchedEffect(textZoom) { webView.settings.textZoom = textZoom }
+    LaunchedEffect(textZoom, webView) { webView.settings.textZoom = textZoom }
 
     // 聚焦/资讯卡链接分流（AR-01 同源）：bbs 域内→兼容 WebView 壳内浏览；域外→系统浏览器
     // Q1（A4-5/深链统一）：可识别的站方 web 形态（viewthread/forumdisplay/space-uid）升级为
@@ -522,6 +546,14 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val focusListStates = FocusChannel.entries.associateWith {
         androidx.compose.foundation.lazy.rememberLazyListState()
     }
+    // 批 F（2027-01-01）：页签行收尽了没有，跟着每个频道的滚动位置一起放在导航图之外（与上面同一个地方）——
+    // 从帖子 / 作者页回来时列表接着原来的位置，页签行也接着原来的收放。详规里原来写的是「回来时是放开的」，
+    // 结果列表位置留着、页签行放开，内容整体下移一个页签区（82 dp），贴着屏底点进去的那张卡回来就看不见了
+    val focusFoldStates = FocusChannel.entries.associateWith {
+        androidx.compose.runtime.saveable.rememberSaveable(saver = io.github.deserthouse.sdgun.feature.feed.FocusFoldState.Saver) {
+            io.github.deserthouse.sdgun.feature.feed.FocusFoldState()
+        }
+    }
     // A-22（Codex 2026-12-01 审查）：板块页、帖子页的数据同样提到导航图之外持有。
     // 此前这两页进了帖子 / 作者页再返回时从头组合，数据从第 1 页重拉——板块翻过第 1 页的话，
     // 恢复出来的滚动位置落在只有第 1 页的列表上，被挤到第 1 页末尾（实测目标行下移 905 px）
@@ -578,8 +610,11 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             // select 只在该频道还没加载过时取数（回来时数据还在，不会再取第 1 页）
             LaunchedEffect(Unit) { vm.select(channel) }
             val focusStatus by vm.status(channel).collectAsState()
-            // 批 V2（A2）：页签行收尽时顶栏写「页签名 · 分类名」（focusShellTitle）。记在 remember 里——从子页回来就没有了
-            var focusCollapsed by remember { mutableStateOf(false) }
+            // 批 V2（A2）：页签行收尽时顶栏写「页签名 · 分类名」（focusShellTitle）。
+            // 批 F：进页面 / 回来时的初值取自这个频道记着的收放（与列表位置同一处），回来那一帧标题就是对的
+            var focusCollapsed by remember(channel) {
+                mutableStateOf(focusFoldStates[channel]?.folded == true)
+            }
             TabShell(activeIdx = 0, onTab = { navigateTab(it) }, onSearch = { openSearch() },
                 unreadCount = unreadCount, unreadDot = unreadDot,
                 title = if (focusCollapsed) focusShellTitle(
@@ -636,6 +671,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     appendError = focusStatus.appendError,
                     firstPageGen = focusStatus.firstPageGen,
                     onCollapsedChange = { focusCollapsed = it },
+                    foldStates = focusFoldStates,
                     modifier = Modifier.fillMaxSize(),
                 )
                 }
@@ -1036,12 +1072,15 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             var replyMentions by remember(tid) { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
             // A-12：@ 选了人之后要插进回复正文的那一下（表单消费后清掉）
             var replyMentionToInsert by remember(tid) { mutableStateOf<Pair<Long, String>?>(null) }
-            var collected by remember(tid) { mutableStateOf(false) }
-            var collectUi by remember(tid) { mutableStateOf(WriteUi()) }
-            var collectVerifyAcked by remember(tid) { mutableStateOf(false) }
             // A24-03：草稿按 所有者+帖+回复目标 隔离
             val mutUserId by prefs.apiUserId.collectAsState()
             val draftOwner = DraftStore.ownerOf(mutUserId)
+            // 批 F（独立复审 R8-07）：收藏过没有先看记下来的（按账号，WriteMemory）——原来进页面一律是「没收藏」
+            var collected by remember(tid, draftOwner) {
+                mutableStateOf(io.github.deserthouse.sdgun.core.model.WriteMemories.get().isCollected(draftOwner, tid))
+            }
+            var collectUi by remember(tid) { mutableStateOf(WriteUi()) }
+            var collectVerifyAcked by remember(tid) { mutableStateOf(false) }
 
             // 这里只拿回调渲染。用 submitRendering 不用 submit（2026-12-12，独立复审 R7-21）：请求在途时退出登录 / 换号，
             // runner 那一支只返回 Draft、不走回调，点赞和收藏的「进行中」就没人清——按钮一直不能点
@@ -1062,6 +1101,23 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             val tvm = threadVms.getOrCreate(tid) { ThreadViewModel(pageScope) }
             val opState = tvm.opState
             val floorsState = tvm.floorsState
+            // 批 F（独立复审 R2-05 / R7-10）：赞过没有——站方说了听站方的（is_applaud，登录了的回答里才有），没说听记下来的
+            // （WriteMemory，按账号）。每拿到一批（主楼、每一页楼层）对一遍；请求在途的那一下不动。
+            // 判法是纯函数 WriteMemory.reconcile，这里只接线
+            LaunchedEffect(opState, floorsState, draftOwner) {
+                val op = (opState as? UiState.Data<*>)?.value as? ThreadRepository.ThreadOP
+                val floors = ((floorsState as? UiState.Data<*>)?.value as? ThreadRepository.FloorsPage)
+                    ?.floors.orEmpty()
+                val items = listOfNotNull(op?.let { it.pid to it.applauded }) +
+                    floors.map { it.pid to it.applauded }
+                val memory = io.github.deserthouse.sdgun.core.model.WriteMemories.get()
+                val remembered = items.map { it.first }.filter { memory.isApplauded(draftOwner, it) }.toSet()
+                val inFlight = applaudStates.filterValues { it.phase == WriteUiPhase.Pending }.keys.toSet()
+                val d = io.github.deserthouse.sdgun.core.model.WriteMemory.reconcile(
+                    applaudedIds.value, items, remembered, inFlight)
+                d.writes.forEach { (pid, v) -> memory.setApplauded(draftOwner, pid, v) }
+                if (d.applauded != applaudedIds.value) applaudedIds.value = d.applauded
+            }
             fun doApplaud(pid: Long) {
                 if (mutToken.isBlank()) { navigateTab(3); return }
                 val ui = applaudStates[pid]
@@ -1081,11 +1137,15 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         applaudStates[pid] = WriteUi(WriteUiPhase.Pending)
                         submitMutation(MutationKind.APPLAUD, mapOf("content_id" to "$pid")) { st ->
                             when (st) {
-                                is MutationState.Confirmed ->
+                                is MutationState.Confirmed -> {
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Done)
+                                    // 批 F：确认成功了才记下来（按账号，重启还在）；被驳回、结果未知的都不记
+                                    io.github.deserthouse.sdgun.core.model.WriteMemories.get().setApplauded(draftOwner, pid, true)
+                                }
                                 is MutationState.Rejected -> {
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Failed, st.reason)
                                     applaudedIds.value = applaudedIds.value - pid  // 回滚
+                                    io.github.deserthouse.sdgun.core.model.WriteMemories.get().setApplauded(draftOwner, pid, false)
                                 }
                                 is MutationState.OutcomeUnknown -> {
                                     // 结果未知：回滚乐观显示 + Verify（核对后经对话框才可重发）
@@ -1111,6 +1171,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                                 is MutationState.Confirmed -> {
                                     applaudedIds.value = applaudedIds.value - pid
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Idle)
+                                    io.github.deserthouse.sdgun.core.model.WriteMemories.get().setApplauded(draftOwner, pid, false)
                                 }
                                 is MutationState.Rejected ->
                                     applaudStates[pid] = WriteUi(WriteUiPhase.Failed, st.reason)
@@ -1127,6 +1188,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
 
             // R0-1（A31-S03）：收藏 Unknown 的显式核对对话框（旧实现点一下=自动当核对完成并重发）
             var collectVerifyDialog by remember(tid) { mutableStateOf(false) }
+            // 批 F：「举报」的那句说明开着没有
+            var reportNote by remember(tid) { mutableStateOf(false) }
             fun doCollect() {
                 if (mutToken.isBlank()) { navigateTab(3); return }
                 // 在途/已确认禁重复 Add（取消收藏属 A3-6，未实现前 Done=终态）
@@ -1152,6 +1215,8 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         is MutationState.Confirmed -> {
                             collectUi = WriteUi(WriteUiPhase.Done)
                             collected = true
+                            // 批 F（独立复审 R8-07）：确认收藏了才记下来（按账号）——下次进这个帖子按钮还是「已收藏」
+                            io.github.deserthouse.sdgun.core.model.WriteMemories.get().setCollected(draftOwner, tid, true)
                         }
                         is MutationState.Rejected ->
                             collectUi = WriteUi(WriteUiPhase.Failed, st.reason)
@@ -1201,19 +1266,9 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 opApplaudState = (opState as? UiState.Data<*>)?.value
                     ?.let { it as? ThreadRepository.ThreadOP }?.pid
                     ?.let { applaudStates[it] } ?: WriteUi(),
-                // R2/F17：举报（jadx ReportComp 同构：type=14 帖子、type_value=base64(json contentId)）
-                onReport = { contentId ->
-                    if (contentId.isNotBlank()) {
-                        val payload = org.json.JSONObject()
-                            .put("contentId", contentId).toString()
-                        val b64 = android.util.Base64.encodeToString(
-                            payload.toByteArray(), android.util.Base64.NO_WRAP)
-                        val url = "https://mag1.sdgun.net/mag/user/v1/User/userReportView" +
-                            "?type=14&type_value=" +
-                            java.net.URLEncoder.encode(b64, "UTF-8")
-                        openLink(url)
-                    }
-                },
+                // 举报（批 F，2027-01-01；独立复审 R2-06）：原来打开站方的举报页——那个地址不在站内名单里，丢给了系统浏览器，
+                // 浏览器里没有论坛的登录；而且站方那个页面已经不存在（见 ReportNote）。现在应用里给一句如实说明，不跳出应用
+                onReport = { reportNote = true },
                 // A1-9：标准文本分享（系统分享面板）
                 onShare = { text ->
                     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1308,6 +1363,22 @@ onReplyToQuote = { pid -> openReply(pid) },
                         androidx.compose.material3.TextButton(onClick = {
                             collectVerifyDialog = false
                         }) { Text("取消") }
+                    },
+                )
+            }
+            if (reportNote) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { reportNote = false },
+                    title = {
+                        Text(io.github.deserthouse.sdgun.feature.thread.REPORT_NOTE_TITLE)
+                    },
+                    text = {
+                        Text(io.github.deserthouse.sdgun.feature.thread.REPORT_NOTE_TEXT)
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { reportNote = false }) {
+                            Text(io.github.deserthouse.sdgun.feature.thread.REPORT_NOTE_OK)
+                        }
                     },
                 )
             }
@@ -1466,7 +1537,9 @@ onReplyToQuote = { pid -> openReply(pid) },
                                     replyMentions = emptyList()
                                     replyOpen = false
                                 }
-                                tvm.retryFloors(tid)  // 回复成功刷新楼层（当前筛选代际）
+                                // 回复成功刷新楼层（当前筛选代际）。批 F（独立复审 R2-15）：倒序回第 1 页，正序落到最后一页的最后一楼——
+                                // 原来一律 retryFloors，正序长帖里发完回到第 1 页、回复「没了」
+                                tvm.afterReply(tid)
                             }
                         }
                     },
@@ -1833,6 +1906,16 @@ onReplyToQuote = { pid -> openReply(pid) },
             var collectHasMore by remember(token, profileFake) { mutableStateOf(true) }
             var collectLoading by remember(token, profileFake) { mutableStateOf(false) }
             var collectRetry by remember { mutableIntStateOf(0) }
+            // 批 F（独立复审 R8-07）：收藏列表取到了 = 这些帖子是收藏过的，记到当前账号名下（帖子页的「已收藏」从这里对；
+            // 真链的行才记——假数据里的行不是这个账号的收藏）
+            val collectOwner = DraftStore.ownerOf(prefs.apiUserId.value)
+            fun rememberCollects(rows: List<ProfileRepository.CollectRow>) {
+                val memory = io.github.deserthouse.sdgun.core.model.WriteMemories.get()
+                rows.forEach { r ->
+                    ProfileRepository.collectTid(r.link).takeIf { it > 0L }
+                        ?.let { memory.setCollected(collectOwner, it, true) }
+                }
+            }
 
             LaunchedEffect(token, profileFake, collectRetry) {
                 if (profileFake == "data") {
@@ -1862,11 +1945,11 @@ onReplyToQuote = { pid -> openReply(pid) },
                             val rows = r.value
                             // A-3（AD03）：第一页就是空的 → 空态卡（此前照旧当成「有数据」，页面上只剩一个标题）
                             collectHasMore = rows.isNotEmpty()
-                            val items = rows.map {
+                            collectRows.addAll(rows.map {
                                 io.github.deserthouse.sdgun.feature.profile.CollectItem(
-                                    0, it.title, it.timeText, it.link, it.key)
-                            }
-                            collectRows.addAll(items)
+                                    ProfileRepository.collectTid(it.link), it.title, it.timeText, it.link, it.key)
+                            })
+                            rememberCollects(rows)
                             collectFirstPageState(collectRows.toList())
                         }
                         ProfileRepository.PrivateResult.AuthExpired -> UiState.AuthRequired
@@ -1892,8 +1975,9 @@ onReplyToQuote = { pid -> openReply(pid) },
                                 collectPage = next
                                 collectRows.addAll(fetched.map {
                                     io.github.deserthouse.sdgun.feature.profile.CollectItem(
-                                        0, it.title, it.timeText, it.link, it.key)
+                                        ProfileRepository.collectTid(it.link), it.title, it.timeText, it.link, it.key)
                                 })
+                                rememberCollects(fetched)
                                 collectHasMore = true
                             } else {
                                 collectHasMore = false
@@ -1940,6 +2024,11 @@ onReplyToQuote = { pid -> openReply(pid) },
                         is MutationState.Confirmed -> {
                             collectRemoveUi.remove(item.recordId)
                             collectRows.removeAll { it.recordId == item.recordId }
+                            // 批 F（独立复审 R8-07）：取消收藏确认了，帖子页的按钮跟着回到「收藏」
+                            if (item.tid > 0L) {
+                                io.github.deserthouse.sdgun.core.model.WriteMemories.get()
+                                    .setCollected(collectOwner, item.tid, false)
+                            }
                             // 批 4R-b（F08）：移掉最后一行——还有下一页就去取，没有就回到统一的空态（此前留下一份空的 Data）
                             when (io.github.deserthouse.sdgun.feature.profile.CollectTail.afterRemove(
                                 collectRows.size, collectHasMore)) {

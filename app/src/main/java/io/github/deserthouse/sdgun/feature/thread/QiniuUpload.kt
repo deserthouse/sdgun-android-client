@@ -577,10 +577,9 @@ class QiniuUploader(
 
     private fun fileName(key: String): String = key.substringAfterLast('/')
 
-    /** 与读面、写面同一个 UA（MAGAPPX 第 8 段是登录令牌） */
+    /** 与读面、写面同一个 UA（MAGAPPX 第 8 段是登录令牌）。只有一处（SdApi.identityUa，批 F） */
     private fun appUa(token: String): String =
-        "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|" +
-            "koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60e|$token"
+        io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token)
 
     companion object {
         /** 令牌复用窗口：官方是 2 分钟内不重取（令牌本身有 1 小时） */

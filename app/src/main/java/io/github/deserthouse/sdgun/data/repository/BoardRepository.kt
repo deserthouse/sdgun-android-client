@@ -201,9 +201,8 @@ object BoardRepository {
         return if (ok) parseMyCircles(json) else null
     }
 
-    /** 请求头里的 UA：带 token 时是 MAGAPPX 串（token 永远是第 8 段），服务端按它认身份 */
+    /** 请求头里的 UA：带 token 时是 MAGAPPX 串（token 永远是第 8 段），服务端按它认身份。串只有一处（SdApi.identityUa，批 F） */
     private fun ua(token: String?) =
-        if (!token.isNullOrBlank())
-            "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
+        if (!token.isNullOrBlank()) io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token)
         else "Mozilla/5.0 (Linux; Android 16; Pixel 8)"
 }

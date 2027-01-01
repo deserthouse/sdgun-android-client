@@ -389,18 +389,12 @@ object BoardListRepository {
         val hit = takeFault()
         if (hit is FaultOutcome.Hit) return@withContext hit.body?.let { parsePage(it, page) }
         try {
-            val conn = URL(listUrl(fid, page, order)).openConnection() as HttpURLConnection
-            conn.connectTimeout = 12000
-            conn.readTimeout = 15000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
-            try {
-                // 信封在 parsePage 里分型：success=false 是服务端明确拒绝（登录限定板块 / 权限不足），不得吞成「空板块」；
-                // 形态不对（网关页 / 拦截页 / 字段变了）回 null 按失败报，同样不冒充空页（R1-01）。
-                // 空页返回结果对象（null 只代表没取到，两者必须可区分）
-                parsePage(conn.inputStream.bufferedReader().readText(), page)
-            } finally {
-                conn.disconnect()
-            }
+            // 批 F（独立复审 R1-03）：登录了带身份——登录限定的板块站方只给登录了的账号；游客照旧是普通的浏览器 UA
+            // （令牌过期了站方回 1001，readBody 按游客再取一次）。
+            // 信封在 parsePage 里分型：success=false 是服务端明确拒绝（登录限定板块 / 权限不足），不得吞成「空板块」；
+            // 形态不对（网关页 / 拦截页 / 字段变了）回 null 按失败报，同样不冒充空页（R1-01）。
+            // 空页返回结果对象（null 只代表没取到，两者必须可区分）
+            io.github.deserthouse.sdgun.core.network.SdApi.readBody(listUrl(fid, page, order))?.let { parsePage(it, page) }
         } catch (e: Exception) {
             null
         }
@@ -408,15 +402,7 @@ object BoardListRepository {
 
     suspend fun fetchBoardMeta(fid: Long): BoardMeta? = withContext(Dispatchers.IO) {
         try {
-            val conn = URL(detailUrl(fid)).openConnection() as HttpURLConnection
-            conn.connectTimeout = 12000
-            conn.readTimeout = 15000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
-            try {
-                parseBoardMeta(conn.inputStream.bufferedReader().readText())
-            } finally {
-                conn.disconnect()
-            }
+            io.github.deserthouse.sdgun.core.network.SdApi.readBody(detailUrl(fid))?.let { parseBoardMeta(it) }
         } catch (e: Exception) {
             null
         }
@@ -494,9 +480,7 @@ object BoardListRepository {
                 conn.readTimeout = 15000
                 conn.setRequestProperty(
                     "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|" +
-                        "Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|" +
-                        "88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token",
+                    io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token),
                 )
                 try {
                     parseTopicSearch(conn.inputStream.bufferedReader().readText())

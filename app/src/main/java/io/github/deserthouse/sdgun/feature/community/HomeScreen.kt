@@ -223,6 +223,8 @@ fun HomeScreen(
                 // 否则键盘盖住 WebView 底部的回复框/登录表单
                 .imePadding(),
         ) {
+            // 批 F：webView 是键——渲染进程退出之后 Activity 换了实例（WebState.webView），这里跟着换一个新的挂载
+            androidx.compose.runtime.key(webView) {
             AndroidView(
                 factory = { ctx ->
                     SwipeRefreshLayout(ctx).apply {
@@ -240,6 +242,7 @@ fun HomeScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            }
 
             state.loadError?.let { err ->
                 ErrorOverlay(

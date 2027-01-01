@@ -62,6 +62,112 @@ object SdApi {
 
     fun userAgent(utdid: String, token: String?): String = "$WEB_UA ${magappxUa(utdid, token)}"
 
+    /**
+     * 论坛这一族接口带身份时用的请求头（批 F，2027-01-01；独立复审 R1-02 / R2-13）：短的浏览器 UA 加 MAGAPPX 串。
+     * 纯函数，[utdid] 由调用方给——生产上一律是本机的（[identityUa] 带令牌的那个重载）。
+     * 此前这样的串有六处各自抄了一份抓包里的常量：第 5 段（设备号）和它后面的两段签名都是同一串，所有安装报给站方的
+     * 都是同一台设备。站方现在不按设备去重；真按了，用这个客户端的人会一起挨限。
+     */
+    fun identityUa(utdid: String, token: String?): String =
+        "Mozilla/5.0 (Linux; Android 16; Pixel 8) ${magappxUa(utdid, token)}"
+
+    /** 带身份的请求头，设备号取本机的（[utdid]）。没有登录令牌时是 7 段 */
+    fun identityUa(token: String?): String = identityUa(utdid(), token)
+
+    /** 没登录时读接口用的普通浏览器 UA */
+    const val PLAIN_WEB_UA = "Mozilla/5.0 (Linux; Android 16; Pixel 8)"
+
+    /**
+     * 读接口的请求头（批 F，独立复审 R1-03）：登录了就带身份，站方才按这个账号回答——登录限定的板块才给列表和帖子、
+     * 帖子和楼层里才带「这个人赞过没有」（is_applaud）；没登录是普通的浏览器 UA。纯函数。
+     */
+    fun readUa(utdid: String, token: String?): String =
+        if (token.isNullOrBlank()) PLAIN_WEB_UA else identityUa(utdid, token)
+
+    /** 同上，设备号取本机的 */
+    fun readUa(token: String?): String =
+        if (token.isNullOrBlank()) PLAIN_WEB_UA else identityUa(token)
+
+    /** 站方说登录信息过期：success:false 且 code 1001（「登录信息已过期请重新登录」，2027-01-01 带一个失效的令牌量的）。
+     *  别的回答、不是 JSON 的正文都算不是。纯函数 */
+    fun loginExpired(body: String): Boolean = try {
+        val o = JSONObject(body)
+        !o.optBoolean("success", true) && o.optInt("code") == 1001
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * 按游客取到的正文里把 is_applaud 摘掉（纯函数）：游客的回答里主楼和每一行都写着 is_applaud=false（2027-01-01 量的）——
+     * 那是「不是你」，不是「你没赞过」。不摘的话下游会当站方说了「没赞过」，把本机记下来的赞过的那几楼抹掉。
+     * 不是 JSON 对象的正文原样返回
+     */
+    fun withoutApplaud(body: String): String = try {
+        val o = JSONObject(body)
+        o.optJSONObject("data")?.remove("is_applaud")
+        o.optJSONArray("list")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.remove("is_applaud")
+        }
+        o.toString()
+    } catch (e: Exception) {
+        body
+    }
+
+    /**
+     * 读接口的一次 GET（批 F）：登录了带身份（[readUa]），游客是普通的浏览器 UA。带着的令牌已经过期——站方回
+     * code 1001——就按游客再取一次：原来读接口从不带令牌，过期了照样读得动，不能因为带了身份反而什么都读不了
+     * （调试包的合成会话用的是假令牌，读接口也靠这一步）。按游客取到的正文经 [withoutApplaud]。站方回别的（拒绝、空页、
+     * 形态不对）照原样交给调用方分型；游客那一次也没取到，就把 1001 那份正文交回去。网络不通返回 null
+     */
+    fun readBody(url: String, connectTimeoutMs: Int = 12_000, readTimeoutMs: Int = 15_000): String? {
+        val token = io.github.deserthouse.sdgun.core.session.SessionManager.tokenOrNull()
+        if (token.isNullOrBlank()) {
+            return fetchBody(url, PLAIN_WEB_UA, connectTimeoutMs, readTimeoutMs)?.let(::withoutApplaud)
+        }
+        val withIdentity = fetchBody(url, identityUa(token), connectTimeoutMs, readTimeoutMs) ?: return null
+        if (!loginExpired(withIdentity)) return withIdentity
+        runCatching { android.util.Log.d("SdApi", "read: the site says the login expired (1001) - fetched again as a guest") }
+        return fetchBody(url, PLAIN_WEB_UA, connectTimeoutMs, readTimeoutMs)?.let(::withoutApplaud) ?: withIdentity
+    }
+
+    private fun fetchBody(url: String, ua: String, connectTimeoutMs: Int, readTimeoutMs: Int): String? = try {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
+        conn.setRequestProperty("User-Agent", ua)
+        try {
+            conn.inputStream.bufferedReader().readText()
+        } finally {
+            conn.disconnect()
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private const val DEVICE_PREFS = "sd_device"
+    private const val KEY_UTDID = "utdid"
+
+    @Volatile
+    private var utdidCache: String? = null
+
+    /**
+     * 本机的设备身份（22 位字母数字）：这个安装第一次用到时现生成、存进应用自己的偏好文件，之后不变。
+     * 此前只有登录那一处读过 `AppPrefs.utdid`，而它恒为空串（`getString` 缺键回的是空串不是 null，后面那句生成永远走不到）；
+     * 其余带身份的请求头里抄的是抓包里的那一串（见 [identityUa]）。[appContext] 没有设置（JVM 单测）时回空串。
+     */
+    fun utdid(): String {
+        utdidCache?.let { return it }
+        return synchronized(this) {
+            utdidCache ?: run {
+                val sp = (appContext ?: return "").getSharedPreferences(DEVICE_PREFS, android.content.Context.MODE_PRIVATE)
+                val kept = sp.getString(KEY_UTDID, "").orEmpty()
+                if (kept.length == 22 && kept.all { it.isLetterOrDigit() }) kept
+                else newUtdid(System.nanoTime() xor java.security.SecureRandom().nextLong())
+                    .also { sp.edit().putString(KEY_UTDID, it).apply() }
+            }.also { utdidCache = it }
+        }
+    }
+
     private fun rsaDoFinal(plain: ByteArray): ByteArray {
         val key = KeyFactory.getInstance("RSA")
             .generatePublic(X509EncodedKeySpec(java.util.Base64.getDecoder().decode(RSA_PUBKEY_B64)))

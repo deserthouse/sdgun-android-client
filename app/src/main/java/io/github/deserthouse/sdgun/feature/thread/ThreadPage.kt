@@ -499,7 +499,8 @@ private fun FloorControls(
                 color = MaterialTheme.colorScheme.error,
             )
             is ThreadViewModel.JumpState.PageFailed -> Text(
-                "第 ${js.page} 页没加载出来（同页已试过 3 次）",
+                // 第 1 页是首屏自己取的（批 F：跳楼等首屏没等到时报的就是它），没有「同页试三次」这回事
+                if (js.page <= 1) "第 1 页没加载出来" else "第 ${js.page} 页没加载出来（同页已试过 3 次）",
                 Modifier.padding(horizontal = 16.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,

@@ -113,6 +113,8 @@ fun FocusPage(
     firstPageGen: Int = 0,
     /** 批 V2（A2）：页签行收尽了没有（收尽时顶栏标题换成页签名 · 分类名，见 [focusShellTitle]）。函数类型参数不放末尾 */
     onCollapsedChange: (Boolean) -> Unit = {},
+    /** 批 F（2027-01-01）：各频道「页签行收尽了没有 + 量到过的高度」，与 [listStates] 一样由调用方在导航图之外持有；不给则页面自持 */
+    foldStates: Map<FocusChannel, FocusFoldState>? = null,
     modifier: Modifier = Modifier,
 ) {
     // A24-04/R2：每频道独立滚动位置——keyed 子组合件承载（频道切换即切换组合节点，
@@ -128,7 +130,28 @@ fun FocusPage(
             refreshing = refreshing, appendError = appendError,
             firstPageGen = firstPageGen,
             onCollapsedChange = onCollapsedChange,
+            fold = foldStates?.get(currentChannel),
             modifier = modifier,
+        )
+    }
+}
+
+/**
+ * 页签行收尽了没有，和上一次量到的页签行全高（批 F，2027-01-01）。
+ * 与各频道的滚动位置（LazyListState）放在同一处、由调用方在导航图之外持有：从帖子 / 作者页回来时列表接着原来的位置，
+ * 页签行也接着原来的收放——两者留一个不留另一个，回来时内容会整体挪一个页签区的高度。
+ * 批 V2 的详规（审查报告 34.3 A2）写的是「收起的状态不存、从子页回来时是放开的」，写的时候没算到这一层。
+ * [headerPx] 是为了回来那一帧就对：页签行的高度要量了才知道，按上一次量到的高度先摆，第一帧就是收着的，不闪。
+ */
+class FocusFoldState {
+    var folded by androidx.compose.runtime.mutableStateOf(false)
+    var headerPx by androidx.compose.runtime.mutableIntStateOf(0)
+
+    companion object {
+        /** 进程重建之后跟着列表位置一起恢复 */
+        val Saver = androidx.compose.runtime.saveable.listSaver<FocusFoldState, Any>(
+            save = { listOf(it.folded, it.headerPx) },
+            restore = { FocusFoldState().apply { folded = it[0] as Boolean; headerPx = it[1] as Int } },
         )
     }
 }
@@ -153,6 +176,7 @@ private fun FocusFeed(
     appendError: String? = null,
     firstPageGen: Int = 0,
     onCollapsedChange: (Boolean) -> Unit = {},
+    fold: FocusFoldState? = null,
     modifier: Modifier = Modifier,
 ) {
     // 调用方没给（预览 / 旧调用点）时自持一个
@@ -171,11 +195,13 @@ private fun FocusFeed(
     ) { padding ->
         // B0-1（V1 修复）：Scaffold content 是 Box——旧写法 Column(频道条) 与 when(内容)
         // 是兄弟节点互相叠放，fillMaxSize 的内容层把频道条盖死。改单列纵排。
-        // 批 V2（A2，审查报告 §三十四 34.3）：页签行随滚动收起、跟手。收了多少记在这里——不存、不进返回栈：
-        // 从子页回来、换页签、换分类都是放开的（FocusFeed 按 key(currentChannel) 重建）
+        // 批 V2（A2，审查报告 §三十四 34.3）：页签行随滚动收起、跟手。收了多少记在这里。
+        // 批 F（2027-01-01）：收尽了没有跟着这个频道的滚动位置走（[fold]，导航图之外持有）——从子页回来、换回看过的页签时
+        // 原样接上；原来只记在 remember 里，回来就放开，列表的位置却留着，内容整体下移一个页签区。
+        // 第一帧按上一次量到的高度摆（fold.headerPx），量到真高度之后改用真的。没有 [fold]（预览 / 旧调用点）就只在本页里记
         val density = LocalDensity.current
-        var headerFull by remember { mutableIntStateOf(0) }
-        var collapsed by remember { mutableIntStateOf(0) }
+        var headerFull by remember { mutableIntStateOf(fold?.headerPx ?: 0) }
+        var collapsed by remember { mutableIntStateOf(if (fold?.folded == true) fold.headerPx else 0) }
         val settleSpec = io.github.deserthouse.sdgun.core.designsystem.sdStateSpec<Float>()
         val connection = remember(settleSpec) {
             object : NestedScrollConnection {
@@ -196,8 +222,12 @@ private fun FocusFeed(
                 }
             }
         }
-        val headerDp = with(density) { (headerFull - collapsed).toDp() }
-        LaunchedEffect(collapsed, headerFull) { onCollapsedChange(headerFull > 0 && collapsed >= headerFull) }
+        val headerDp = with(density) { (headerFull - collapsed).coerceAtLeast(0).toDp() }
+        LaunchedEffect(collapsed, headerFull) {
+            val gone = headerFull > 0 && collapsed >= headerFull
+            onCollapsedChange(gone)
+            fold?.folded = gone
+        }
         DisposableEffect(Unit) { onDispose { onCollapsedChange(false) } }
         Column(Modifier.padding(padding).fillMaxSize().nestedScroll(connection)) {
             // R0-4（A31-S08）：inset 所有权归 TabShell（content 消费完整 padding）——
@@ -210,7 +240,14 @@ private fun FocusFeed(
                     Modifier
                         .fillMaxWidth()
                         .wrapContentHeight(unbounded = true, align = Alignment.Top)
-                        .onSizeChanged { headerFull = it.height },
+                        .onSizeChanged {
+                            headerFull = it.height
+                            // 批 F：量到的真高度记下来（下一次回来那一帧按它摆）；记着收尽的，按真高度收着
+                            if (fold != null) {
+                                fold.headerPx = it.height
+                                if (fold.folded) collapsed = it.height
+                            }
+                        },
                 ) {
                     ChannelBar(
                         labels = tabs.map { it.label }, selectedIdx = tabs.indexOf(currentTab),

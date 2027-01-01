@@ -113,10 +113,9 @@ class AppPrefs(context: Context) {
     private val _apiUserId = MutableStateFlow(loadedSession?.userId ?: 0L)
     val apiUserId: StateFlow<Long> = _apiUserId
 
-    /** 客户端本地设备身份（utdid），首取现生成，终身不变 */
-    val utdid: String = sp.getString(KEY_UTDID, "") ?: SdApi.newUtdid(System.nanoTime()).also {
-        sp.edit().putString(KEY_UTDID, it).apply()
-    }
+    /** 客户端本地的设备身份（utdid）。2027-01-01（批 F，独立复审 R1-02）起只有一个来源：SdApi.utdid——
+     *  此前这里写的是 `sp.getString(KEY_UTDID, "") ?: 生成`，缺键时 getString 回的是空串不是 null，那一句生成永远走不到，恒为空串 */
+    val utdid: String get() = io.github.deserthouse.sdgun.core.network.SdApi.utdid()
 
     fun setApiSession(token: String, account: String, userId: Long = 0L) {
         sessionStore.save(io.github.deserthouse.sdgun.core.session.SessionStorage.Stored(token, account, userId))
@@ -141,7 +140,5 @@ class AppPrefs(context: Context) {
         const val KEY_DEBUG_BRIDGE = "debug_bridge"
         const val KEY_MUTATION_FAKE = "mutation_fake"
         const val KEY_PROFILE_FAKE = "profile_fake"
-
-        const val KEY_UTDID = "api_utdid"
     }
 }

@@ -35,6 +35,8 @@ object ThreadRepository {
         val pics: List<String>,
         /** A-07：所在板块名（threadView `forum_name`，如「卫星区」）；主楼头的板块名入口用 */
         val forumName: String? = null,
+        /** 批 F（独立复审 R2-05）：这个人赞过没有（threadView 的 is_applaud；登录了的回答里才有）；null = 回答里没说 */
+        val applauded: Boolean? = null,
     )
 
     /** 楼层（commentList 关键子集） */
@@ -49,6 +51,8 @@ object ThreadRepository {
         val createTime: String?,
         val applaudCount: Int?,
         val isPublisher: Boolean,
+        /** 批 F（独立复审 R2-05）：这个人赞过没有（commentList 行的 is_applaud；登录了的回答里才有）；null = 回答里没说 */
+        val applauded: Boolean? = null,
         /** X1-2（A1104-F09）：supplemental_surface 元信息（2026-10-15 扩展实采字段名） */
         val medalUrl: String? = null,
         val certUrl: String? = null,
@@ -96,6 +100,7 @@ object ThreadRepository {
                 replyCount = d.optString("reply_count").takeIf { it.isNotBlank() && it != "null" },
                 pics = emptyList(),
                 forumName = d.optString("forum_name").takeIf { it.isNotBlank() && it != "null" },
+                applauded = parseApplauded(d),
             )
         } catch (e: Exception) {
             null
@@ -137,6 +142,7 @@ object ThreadRepository {
                     videoUrl = f.optJSONArray("videos")?.optString(0)
                         ?.takeIf { it.startsWith("http") },
                     page = page,
+                    applauded = parseApplauded(f),
                 )
             }
             FloorsPage(
@@ -149,20 +155,28 @@ object ThreadRepository {
         }
     }
 
-    private fun get(url: String): String? {
-        return try {
-            val conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 12000
-            conn.readTimeout = 15000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16; Pixel 8)")
-            try {
-                conn.inputStream.bufferedReader().readText()
-            } finally {
-                conn.disconnect()
-            }
-        } catch (e: Exception) {
-            null
+    private fun get(url: String): String? = try {
+        // 批 F（独立复审 R1-03 / R2-05）：登录了带身份——登录限定板块的帖子站方只给登录了的账号；
+        // 回答里才有「这个人赞过没有」（is_applaud）。游客照旧是普通的浏览器 UA；令牌过期了站方回 1001，按游客再取一次
+        io.github.deserthouse.sdgun.core.network.SdApi.readBody(url)
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * 站方回答里的 `is_applaud`（这个人赞过没有）→ true / false；没有这个键、或认不出来 = null（没说）。
+     * 只有登录了的请求的回答里才有这个键（2026-11-03 登录态的结构采样：threadView 的 data、commentList 的行、forumView 的行都有；
+     * 游客的回答和夹具里没有）。值的写法没有采样到——布尔、0 / 1、「1」都认。纯函数。
+     */
+    fun parseApplauded(o: JSONObject): Boolean? = when (val v = o.opt("is_applaud")) {
+        is Boolean -> v
+        is Number -> v.toInt() != 0
+        is String -> when (v.trim()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> null
         }
+        else -> null
     }
 
     suspend fun fetchOP(tid: Long, fid: Long): ThreadOP? = withContext(Dispatchers.IO) {
@@ -253,9 +267,7 @@ object ThreadRepository {
                 conn.readTimeout = 15000
                 conn.setRequestProperty(
                     "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|" +
-                        "Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|" +
-                        "88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token",
+                    io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token),
                 )
                 try {
                     parsePostColumnInfo(conn.inputStream.bufferedReader().readText())

@@ -196,8 +196,9 @@ class HttpMutationGateway(private val transport: MutationTransport = HttpURLConn
             }
         }
 
+    /** 带身份的请求头只有一处（SdApi.identityUa，批 F，独立复审 R2-13）：原来抄的是抓包里的一串常量，与 ProfileRepository 那份还差着写法 */
     private fun magappxUa(token: String): String =
-        "Mozilla/5.0 (Linux; Android 16; Pixel 8) MAGAPPX|6.4.0-2.90-30042|Android 16 google Pixel 8|shuidan|koPx4DY3tw7hrg5nKpSmc3|88af41c4c24832860d97d44e436f8842|174e1e66702c31aa7e949f5ab30db60b|$token"
+        io.github.deserthouse.sdgun.core.network.SdApi.identityUa(token)
 }
 
 /** 真实传输：HttpURLConnection（A24-01 修正：先按状态码选流，再解析）。 */

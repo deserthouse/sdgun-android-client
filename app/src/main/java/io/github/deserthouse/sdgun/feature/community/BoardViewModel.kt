@@ -21,6 +21,11 @@ class BoardViewModel(
         { fid, page, order, typeId -> BoardListRepository.fetchPage(fid, page, order, typeId) },
     private val fetchMeta: suspend (fid: Long) -> BoardListRepository.BoardMeta? =
         { fid -> BoardListRepository.fetchBoardMeta(fid) },
+    /** 现在登录了没有。批 F（独立复审 R1-03）：停在「登录限定」那一屏之后登录了、再回到这一页，要自动重取——
+     *  请求层登录之后自己会带身份，这里只管「要不要再取一次」。JVM 测试里注入 */
+    private val signedIn: () -> Boolean = {
+        io.github.deserthouse.sdgun.core.session.SessionManager.tokenOrNull() != null
+    },
 ) {
 
     var listState by androidx.compose.runtime.mutableStateOf<UiState<BoardListRepository.PageResult>>(UiState.InitialLoading)
@@ -59,9 +64,14 @@ class BoardViewModel(
     private var started = false
     private var job: Job? = null
 
-    /** 已经在手里就什么都不做（返回时用）；上一次没取到才重取 */
+    /**
+     * 已经在手里就什么都不做（返回时用）；上一次没取到才重取。
+     * 批 F（独立复审 R1-03）：上一次站方说「要登录」（登录限定板块），而现在登录了——也重取：这一回请求带着身份。
+     * 还没登录就照旧停在那一张脸上（点「登录」那个入口还在）。
+     */
     fun ensureStarted(fid: Long) {
-        if (!started || listState is UiState.RetryableError) start(fid)
+        val lockedOut = listState is UiState.AuthRequired
+        if (!started || listState is UiState.RetryableError || (lockedOut && signedIn())) start(fid)
     }
 
     fun start(fid: Long) {

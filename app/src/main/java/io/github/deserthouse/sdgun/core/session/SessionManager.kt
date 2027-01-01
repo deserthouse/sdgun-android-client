@@ -18,4 +18,10 @@ object SessionManager {
 
     val store: SessionStore
         get() = storeRef ?: error("SessionManager.init(prefs) 未在 onCreate 调用")
+
+    /**
+     * 当前的登录令牌；没登录 = null。与 [store] 不同：还没初始化（JVM 单测里走不到 onCreate）也是 null、不抛——
+     * 请求层按「没带身份」处理。请求层和视图模型判断「登录了没有」一律用它（批 F）。
+     */
+    fun tokenOrNull(): String? = storeRef?.currentToken()
 }
