@@ -68,9 +68,31 @@ fun SamplePage(modifier: Modifier = Modifier) {
         androidx.compose.runtime.mutableStateOf<io.github.deserthouse.sdgun.data.repository.ThreadHistoryStore.Entry?>(null)
     }
     var historyTick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // 批 5：「全部工具」面板、点了官方客户端独有功能的那句说明
+    // 批 5：「全部工具」面板、点了官方客户端独有功能的那句说明（说明里写的是点的那一项的名字；批 6 ① 起面板接上了）
     var moduleSheetOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var moduleNoteSample by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var moduleNoteName by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    // 批 6 ②：修改密码面板的样本（0 = 没开；1 = 第一步；2 = 第二步）。面板里的按钮点了会「成功」——发请求那一层换成样本自己的
+    var pwdSample by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val sampleScope = androidx.compose.runtime.rememberCoroutineScope()
+    if (pwdSample > 0) {
+        val owner = androidx.compose.runtime.remember(pwdSample) {
+            io.github.deserthouse.sdgun.feature.account.PasswordOwner(
+                scope = sampleScope,
+                send = {
+                    kotlinx.coroutines.delay(800)
+                    io.github.deserthouse.sdgun.core.model.MutationState.Confirmed("样本")
+                },
+                encrypt = { it },
+                initialStep = if (pwdSample == 2) io.github.deserthouse.sdgun.feature.account.PasswordFlow.Step.RESET
+                else io.github.deserthouse.sdgun.feature.account.PasswordFlow.Step.CODE,
+            )
+        }
+        androidx.compose.runtime.LaunchedEffect(owner) { owner.load { "13800001234" } }
+        io.github.deserthouse.sdgun.feature.account.PasswordChangeSheet(
+            owner = owner, token = "sample-token",
+            onDismiss = { pwdSample = 0 }, onDone = { pwdSample = 0 },
+        )
+    }
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -160,6 +182,95 @@ fun SamplePage(modifier: Modifier = Modifier) {
                                 .testTag("sample_group_$index"),
                         ) {}
                     }
+                }
+            }
+        }
+
+        // ── 批 6 ①（审查报告 §三十九）：板块行的加入按钮，五种样子 ──
+        item(key = "h_join") { SampleHeading("板块行的加入 / 退出", "heading_join") }
+        item(key = "group_join") {
+            Sample("没加入 / 已加入 / 在途 / 待核对 / 驳回（理由写在行里）", "group_join") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    val names = listOf("卫星区", "玩具交易区", "NERF讨论", "水弹竞技", "模型制作")
+                    val joined = listOf(false, true, true, true, false)
+                    val writes = listOf(
+                        io.github.deserthouse.sdgun.feature.community.JoinWrite.Idle,
+                        io.github.deserthouse.sdgun.feature.community.JoinWrite.Idle,
+                        io.github.deserthouse.sdgun.feature.community.JoinWrite.Submitting,
+                        io.github.deserthouse.sdgun.feature.community.JoinWrite.Verify(target = true),
+                        io.github.deserthouse.sdgun.feature.community.JoinWrite.Rejected(true, "假服务：权限不足（模拟）"),
+                    )
+                    names.forEachIndexed { index, name ->
+                        io.github.deserthouse.sdgun.feature.community.BoardRowContent(
+                            name = name,
+                            secondLine = "今日 ${12 - index * 3} · 主题 ${400 - index * 80}",
+                            iconUrl = "sample://board/$index",
+                            joined = joined[index],
+                            connected = true,
+                            shape = SdShape.connected(index, names.size),
+                            join = io.github.deserthouse.sdgun.feature.community.JoinControl(
+                                joined = joined[index], write = writes[index], onToggle = {}, onVerify = {},
+                            ),
+                            modifier = Modifier
+                                .padding(bottom = if (index == names.lastIndex) 0.dp else 2.dp)
+                                .testTag("sample_join_$index"),
+                        ) {}
+                    }
+                }
+            }
+        }
+
+        // ── 批 6 ②（审查报告 §四十二）：楼层头的置顶标签、主楼作者行的关注按钮、修改密码面板 ──
+        item(key = "h_pin") { SampleHeading("楼层置顶与作者关注", "heading_pin") }
+        item(key = "floor_pin") {
+            Sample("楼层头：站方置顶的楼层带「置顶」标签（第三色）——楼层号故意不挨着，像站方排的那样；下一张是普通的", "floor_pin") {
+                Column(Modifier.fillMaxWidth()) {
+                    io.github.deserthouse.sdgun.feature.thread.FloorCard(
+                        floor = SampleData.floorPinned,
+                        applaudState = io.github.deserthouse.sdgun.core.model.WriteUi(), applauded = false,
+                        onApplaud = {}, onOpenImage = { _, _ -> },
+                        modifier = Modifier.testTag("sample_floor_pinned"),
+                    )
+                    io.github.deserthouse.sdgun.feature.thread.FloorCard(
+                        floor = SampleData.floorPlain,
+                        applaudState = io.github.deserthouse.sdgun.core.model.WriteUi(), applauded = false,
+                        onApplaud = {}, onOpenImage = { _, _ -> },
+                        modifier = Modifier.testTag("sample_floor_plain"),
+                    )
+                }
+            }
+        }
+        item(key = "op_follow") {
+            Sample("主楼作者行右端的关注按钮：关注 / 取消关注 / 待核对 / 驳回（原因写在作者行下面）", "op_follow") {
+                Column(Modifier.fillMaxWidth()) {
+                    val follows = listOf(
+                        io.github.deserthouse.sdgun.feature.thread.FollowControl(false, io.github.deserthouse.sdgun.feature.thread.FollowWrite.Idle, {}, {}),
+                        io.github.deserthouse.sdgun.feature.thread.FollowControl(true, io.github.deserthouse.sdgun.feature.thread.FollowWrite.Idle, {}, {}),
+                        io.github.deserthouse.sdgun.feature.thread.FollowControl(true, io.github.deserthouse.sdgun.feature.thread.FollowWrite.Verify, {}, {}),
+                        io.github.deserthouse.sdgun.feature.thread.FollowControl(
+                            false, io.github.deserthouse.sdgun.feature.thread.FollowWrite.Rejected("假服务：权限不足（模拟）"), {}, {}),
+                    )
+                    follows.forEachIndexed { index, f ->
+                        io.github.deserthouse.sdgun.feature.thread.OpHeader(
+                            SampleData.threadOp.copy(title = "样本 ${index + 1}：${listOf("没关注", "已关注", "待核对", "驳回")[index]}"),
+                            applaudPhase = io.github.deserthouse.sdgun.core.model.WriteUiPhase.Idle,
+                            collectPhase = io.github.deserthouse.sdgun.core.model.WriteUiPhase.Idle,
+                            follow = f,
+                            modifier = Modifier.testTag("sample_op_follow_$index"),
+                        )
+                    }
+                }
+            }
+        }
+        item(key = "password_open") {
+            Sample("修改密码面板：第一步（手机号打码）/ 第二步（验证码 + 新密码）——点按钮打开", "password_open") {
+                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = { pwdSample = 1 }, modifier = Modifier.testTag("sample_password_code"),
+                    ) { Text("第一步") }
+                    androidx.compose.material3.Button(
+                        onClick = { pwdSample = 2 }, modifier = Modifier.testTag("sample_password_reset"),
+                    ) { Text("第二步") }
                 }
             }
         }
@@ -312,7 +423,7 @@ fun SamplePage(modifier: Modifier = Modifier) {
         item(key = "module_note") {
             Sample("点了官方客户端独有的功能：一句说明", "module_note") {
                 androidx.compose.material3.Button(
-                    onClick = { moduleNoteSample = true }, modifier = Modifier.padding(12.dp).testTag("sample_module_note_open"),
+                    onClick = { moduleNoteName = "关注动态" }, modifier = Modifier.padding(12.dp).testTag("sample_module_note_open"),
                 ) { Text("打开说明（样本）") }
             }
         }
@@ -352,15 +463,21 @@ fun SamplePage(modifier: Modifier = Modifier) {
             )
         }
     }
-    // 批 5：「全部工具」面板（13 项假工具，其中「关注动态」是官方客户端独有的）与点了它的说明
+    // 批 5：「全部工具」面板（13 项假工具，其中「关注动态」是官方客户端独有的）与点了它的说明。
+    // 批 6 ① 顺手接上（38.6 第 7 条留的）：面板里点官方客户端独有的那一项 = 收面板、出说明，与实网页同一条路；
+    // 其余的项样本页不接（点了只收面板）
     if (moduleSheetOpen) {
         io.github.deserthouse.sdgun.feature.feed.FocusToolsSheet(
-            load = { SampleData.toolsAll }, loggedIn = false, onOpenLink = { _, _ -> },
+            load = { SampleData.toolsAll }, loggedIn = false,
+            onOpenLink = { name, link ->
+                val target = io.github.deserthouse.sdgun.feature.feed.ModuleLinks.classify(link, false, name)
+                if (target is io.github.deserthouse.sdgun.feature.feed.ModuleLink.AppOnly) moduleNoteName = target.name
+            },
             onDismiss = { moduleSheetOpen = false },
         )
     }
-    if (moduleNoteSample) {
-        io.github.deserthouse.sdgun.feature.feed.FocusModuleNote("关注动态") { moduleNoteSample = false }
+    if (moduleNoteName != null) {
+        io.github.deserthouse.sdgun.feature.feed.FocusModuleNote(moduleNoteName!!) { moduleNoteName = null }
     }
 }
 
@@ -396,6 +513,17 @@ internal object SampleData {
         contentHtml = "", authorName = "示例作者", authorId = 0, avatarUrl = "sample://avatar/1",
         createTime = "1793284436", viewCount = "128", replyCount = "36", pics = emptyList(), forumName = "卫星区",
     )
+
+    private fun floor(pid: Long, floorNo: Int, pinned: Boolean, publisher: Boolean) =
+        io.github.deserthouse.sdgun.data.repository.ThreadRepository.Floor(
+            pid = pid, floor = floorNo, authorName = "示例作者", authorId = 0, avatarUrl = null,
+            contentHtml = "这是楼层的正文：一段话，没有图。", pics = emptyList(),
+            createTime = "1793284436", applaudCount = 3, isPublisher = publisher, pinned = pinned,
+        )
+
+    /** 楼层卡的两个样本（批 6 ②）：一张站方置顶的（楼层号故意不挨着，像站方排在第 1 页最前面的那样）、一张普通的楼主回复 */
+    val floorPinned = floor(9001, 92, pinned = true, publisher = false)
+    val floorPlain = floor(9002, 2, pinned = false, publisher = true)
 
     /** 外链对话框的两个样本：一个普通的地址；一个没有应用认的协议——点「浏览器打开」走的是「打不开」那条路，不出网 */
     const val LINK_SAMPLE = "https://www.example.com/some/long/path/to/a/page?query=1&another=2&more=3"

@@ -56,9 +56,10 @@ internal fun overflowActions(): List<String> = listOf("分享", "举报")
 
 /**
  * 主楼作者行下面那一行（纯函数，JVM 可测）：赞与收藏平时什么都不写（赞只在底栏那一份，收藏在顶栏的图标上）；
- * 进行中、失败、待核对才写一句——这几样原先写在作者行里的那两个按钮的字上，按钮挪走之后由这一行接着说
+ * 进行中、失败、待核对才写一句——这几样原先写在作者行里的那两个按钮的字上，按钮挪走之后由这一行接着说。
+ * [follow] = 关注的那一句（批 6 ②，ThreadFollow.statusText 给的；平时 null）
  */
-internal fun opWriteStatus(applaud: WriteUiPhase, collect: WriteUiPhase): String? {
+internal fun opWriteStatus(applaud: WriteUiPhase, collect: WriteUiPhase, follow: String? = null): String? {
     val a = when (applaud) {
         WriteUiPhase.Pending -> "点赞中…"
         WriteUiPhase.Failed -> "点赞失败，请再试一次"
@@ -71,7 +72,7 @@ internal fun opWriteStatus(applaud: WriteUiPhase, collect: WriteUiPhase): String
         WriteUiPhase.Verify -> "收藏结果待核对"
         else -> null
     }
-    return listOfNotNull(a, c).joinToString(" · ").ifEmpty { null }
+    return listOfNotNull(a, c, follow).joinToString(" · ").ifEmpty { null }
 }
 
 /** 收藏图标：已收藏是实心的星，没收藏是空心的（纯函数，JVM 可测） */

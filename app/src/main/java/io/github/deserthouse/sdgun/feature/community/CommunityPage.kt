@@ -18,12 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +62,20 @@ fun CommunityPage(
     onOpenBoard: (Long, String) -> Unit,
     /** 整面的失败那一回「重试」（批 V2：失败面有下一步才给动作）。函数类型参数不放末尾 */
     onRetry: () -> Unit = {},
+    /**
+     * 批 6 ①：登录了、「我的板块」还没取到。这期间不组合列表（画骨架）：列表的组合里页首那一组在不在取决于行到了没有，
+     * 先按「没有」组合一次、行到了再插到最前面，Compose 的列表按 key 锚住原来排第一的那一项——新插的那一组落在视口上方，
+     * 页首就看不见了（2027-01-02 av30 在合成会话里抓到；批 A2 起真实登录态下行也比树晚到，同一个病）
+     */
+    myBoardsPending: Boolean = false,
+    /**
+     * 批 6 ①（审查报告 §三十九）：加入 / 退出。null = 不画按钮（原来的样子：已加入的行写「已加入」两个字）；
+     * 给了就每一行的右侧一个「+ 加入」/「已加入」按钮，已加入与否叠上本地的覆盖（刚点的那一下当场生效）
+     */
+    join: BoardJoinStore? = null,
+    onJoinToggle: (Long) -> Unit = {},
+    /** 行上的按钮是「待核对」的时候点它：打开核对的对话框 */
+    onJoinVerify: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     // Q7（Expanded 多列）：布局矩阵 1 列 <600dp / 2 列 600-839 / 3 列 >=840
@@ -89,13 +105,28 @@ fun CommunityPage(
                 )
             }
 
-            else -> {
+            // 批 6 ①：登录了而「我的板块」还没到——先画骨架，不组合列表（理由见 myBoardsPending）
+            else -> if (myBoardsPending) {
+                io.github.deserthouse.sdgun.core.designsystem.SkeletonList(
+                    rows = 6, modifier = Modifier.fillMaxSize().padding(padding),
+                )
+            } else {
                 val groups = (state as? UiState.Data<*>)?.let {
                     @Suppress("UNCHECKED_CAST")
                     (it as UiState.Data<List<BoardRepository.Group>>).value
                 } ?: emptyList()
-                val mine = BoardRepository.stripBoards(myBoards, groups)
-                val joined = BoardRepository.joinedFids(myBoards, groups)
+                // 批 6 ①：本地的加入 / 退出叠在接口的行上（读的是状态表，改了这一页就重画）
+                val overrides = join?.overridesSnapshot() ?: emptyMap()
+                val mine = BoardRepository.myBoardsWith(myBoards, groups, overrides)
+                val joined = BoardRepository.effectiveJoinedFids(myBoards, groups, overrides)
+                val joinControl: (BoardRepository.Board) -> JoinControl? = { b ->
+                    join?.let {
+                        JoinControl(
+                            joined = b.fid in joined, write = it.write(b.fid),
+                            onToggle = { onJoinToggle(b.fid) }, onVerify = { onJoinVerify(b.fid) },
+                        )
+                    }
+                }
                 LazyColumn(
                     Modifier.fillMaxSize().padding(padding),
                     contentPadding = PaddingValues(vertical = 6.dp),
@@ -118,6 +149,7 @@ fun CommunityPage(
                                     connected = true,
                                     shape = SdShape.connected(index, group.boards.size),
                                     horizontalPadding = 12.dp,
+                                    join = joinControl(board),
                                     modifier = Modifier.padding(bottom = if (index == group.boards.lastIndex) 20.dp else 2.dp),
                                 ) { onOpenBoard(board.fid, board.name) }
                             }
@@ -134,6 +166,7 @@ fun CommunityPage(
                                                 board,
                                                 joined = board.fid in joined,
                                                 horizontalPadding = 0.dp,
+                                                join = joinControl(board),
                                                 modifier = Modifier.weight(1f),
                                             ) { onOpenBoard(board.fid, board.name) }
                                         }
@@ -173,10 +206,19 @@ internal fun boardSecondLine(tree: BoardRepository.Board, brief: BoardBrief?): S
 
 /** 合成会话（调试包的假服务模式）的「我的板块」夹具：两个真实存在的板块，点得进去。
  *  第二行故意不带板块编号、只带圈子编号——按圈子编号在树里找得到（见 BoardRepository.resolveMyBoards） */
-internal fun syntheticMyBoards(): List<BoardRepository.Board> = listOf(
+private val syntheticMyBoardsFixture: List<BoardRepository.Board> = listOf(
     BoardRepository.Board(circleId = 162, fid = 153, name = "卫星区", iconUrl = null, description = null, postToday = null, isJoined = true),
     BoardRepository.Board(circleId = 185, fid = 0, name = "玩具交易区", iconUrl = null, description = null, postToday = null, isJoined = true),
 )
+
+/**
+ * 合成会话的「我的板块」（批 6 ① 起）：夹具叠上本地的加入 / 退出（[BoardRepository.myBoardsWith]）——假服务「记得」
+ * 刚做的加入 / 退出，确认之后重取回来的行才对得上；本地加入的板块名字、图标从树里取，所以要先有树
+ */
+internal fun syntheticMyBoards(
+    overrides: Map<Long, Boolean>,
+    groups: List<BoardRepository.Group>,
+): List<BoardRepository.Board> = BoardRepository.myBoardsWith(syntheticMyBoardsFixture, groups, overrides)
 
 @Composable
 private fun SectionTitle(text: String) {
@@ -241,6 +283,8 @@ private fun BoardRow(
     /** 批 V2（A5）：单列时同一组的行连成一组（轮廓由调用方给），行距由调用方给、卡片自己不再留上下边距 */
     connected: Boolean = false,
     shape: Shape = MaterialTheme.shapes.small,
+    /** 批 6 ①：加入 / 退出的按钮（null = 不画） */
+    join: JoinControl? = null,
     /** 函数类型参数置末尾（trailing lambda 语义；教训条 5） */
     onClick: () -> Unit,
 ) {
@@ -250,13 +294,71 @@ private fun BoardRow(
     BoardRowContent(
         name = board.name, secondLine = boardSecondLine(board, brief), iconUrl = board.iconUrl, joined = joined,
         modifier = modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = if (connected) 0.dp else 3.dp),
-        connected = connected, shape = shape, onClick = onClick,
+        connected = connected, shape = shape, join = join, onClick = onClick,
+    )
+}
+
+/**
+ * 加入 / 退出按钮在页面上的样子与动作（批 6 ①）：社区目录的行与板块页的顶栏各一处，同一份。
+ * null = 这一页不画它。
+ */
+data class JoinControl(
+    val joined: Boolean,
+    val write: JoinWrite,
+    val onToggle: () -> Unit,
+    /** 按钮是「待核对」的时候点它：打开核对的对话框 */
+    val onVerify: () -> Unit,
+)
+
+/**
+ * 「+ 加入」/「已加入」按钮（批 6 ①，审查报告 §三十九 39.4：写字不画图标，读屏认得出）。
+ * 在途「…」不能点；待核对「待核对」能点、点开核对；已加入的字不用强调色（批 V2 的口径：状态标签不用强调色）。
+ */
+@Composable
+fun JoinButton(
+    joined: Boolean,
+    write: JoinWrite,
+    onToggle: () -> Unit,
+    onVerify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = BoardJoinLogic.label(joined, write)
+    val contentColor = if (write == JoinWrite.Submitting || write is JoinWrite.Verify || joined) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    TextButton(
+        onClick = when (BoardJoinLogic.tap(write)) {
+            BoardJoinLogic.Tap.TOGGLE -> onToggle
+            BoardJoinLogic.Tap.VERIFY -> onVerify
+            BoardJoinLogic.Tap.NONE -> ({})
+        },
+        enabled = BoardJoinLogic.tap(write) != BoardJoinLogic.Tap.NONE,
+        modifier = modifier,
+        colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    ) { Text(label, maxLines = 1) }
+}
+
+/** 待核对的对话框（批 6 ①）：核对 = 重取一次「我的板块」以站方为准；不从这里重发 */
+@Composable
+fun JoinVerifyDialog(write: JoinWrite.Verify, onRefetch: () -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("结果待确认") },
+        text = { Text(BoardJoinLogic.verifyText(write)) },
+        confirmButton = {
+            TextButton(onClick = { onRefetch(); onDismiss() }) { Text("重新取一次") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
 /**
  * 板块行本身，不取数（批 V2 起与取数的那一层分开）：社区目录的行与调试包的设计样本页共用。
  * [connected]：连组里的一行——不带高度、一圈 1 dp 的细边；网格里的卡照旧
+ * [join]（批 6 ①）：给了就在右侧画「+ 加入」/「已加入」的按钮，驳回的理由写在行里；null = 原来的样子
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -268,6 +370,7 @@ internal fun BoardRowContent(
     modifier: Modifier = Modifier,
     connected: Boolean = false,
     shape: Shape = MaterialTheme.shapes.small,
+    join: JoinControl? = null,
     onClick: () -> Unit,
 ) {
     Card(
@@ -277,27 +380,41 @@ internal fun BoardRowContent(
         elevation = CardDefaults.cardElevation(defaultElevation = if (connected) 0.dp else 1.dp),
         border = if (connected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
     ) {
-        Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // A24-07 板块行真实化：icon_url 有则加载真图，否则保留语义占位
-            BoardIcon(url = iconUrl, fallbackName = name)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                // 第二行始终占一行高：详情到了行高不跳
-                Text(secondLine, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column {
+            Row(
+                Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // A24-07 板块行真实化：icon_url 有则加载真图，否则保留语义占位
+                BoardIcon(url = iconUrl, fallbackName = name)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(2.dp))
+                    // 第二行始终占一行高：详情到了行高不跳
+                    Text(secondLine, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (join != null) {
+                    Spacer(Modifier.width(8.dp))
+                    JoinButton(join.joined, join.write, join.onToggle, join.onVerify)
+                } else if (joined) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("已加入", style = MaterialTheme.typography.labelSmall,
+                        // 状态标签不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            if (joined) {
-                Spacer(Modifier.width(8.dp))
-                Text("已加入", style = MaterialTheme.typography.labelSmall,
-                    // 状态标签不用强调色（批 V2，审查报告 §三十四 34.2 表 2）
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val rejected = join?.write as? JoinWrite.Rejected
+            if (rejected != null) {
+                Text(
+                    BoardJoinLogic.failText(rejected),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 64.dp, end = 12.dp, bottom = 12.dp),
+                )
             }
         }
     }

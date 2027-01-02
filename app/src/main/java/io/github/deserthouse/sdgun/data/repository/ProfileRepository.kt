@@ -280,6 +280,11 @@ object ProfileRepository {
         val hideActive: Boolean? = null,
         val hideDistance: Boolean? = null,
         val homePrivacy: Int? = null,
+        /**
+         * 绑定的手机号（批 6 ②，改密要用它收验证码）：getUserInfo 回答里的 `phone`——2027-01-02 登录态实取是 11 位、全数字、
+         * 不带星号。全数字才收（去掉头尾空白），别的一律 null（打码的、空的）；官方的来源也是这一份（jadx UserApi.getUserInfor）。
+         */
+        val phone: String? = null,
     )
 
     /** 整数字段：没有、或者不是数字 = null（不用 optInt 的 0 冒充） */
@@ -288,6 +293,10 @@ object ProfileRepository {
         is String -> v.trim().toIntOrNull()
         else -> null
     }
+
+    /** 手机号字段：全数字才收（批 6 ②；纯函数，JVM 可测） */
+    fun phoneField(d: JSONObject, key: String = "phone"): String? =
+        d.optString(key).trim().takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }
 
     /** 官方的开 / 关写法：1=开，-1=关；别的值认不出 = null */
     private fun onOff(v: Int?): Boolean? = when (v) {
@@ -346,6 +355,7 @@ object ProfileRepository {
                 hideActive = onOff(intField(d, "hide_active")),
                 hideDistance = onOff(intField(d, "hide_distance")),
                 homePrivacy = intField(d, "privacy"),
+                phone = phoneField(d),
             )
         } catch (e: Exception) { null }
     }

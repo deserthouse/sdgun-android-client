@@ -106,6 +106,28 @@ object BoardRepository {
         return out
     }
 
+    /**
+     * 批 6 ①（审查报告 §三十九）：叠上本地的加入 / 退出之后，哪些板块算已加入。[overrides]：板块编号 → 加入与否，
+     * 乐观的与站方确认了的都是同一种覆盖（确认之后「我的板块」重取回来才撤掉）；true 加进去、false 去掉。
+     */
+    fun effectiveJoinedFids(rows: List<Board>?, groups: List<Group>, overrides: Map<Long, Boolean>): Set<Long> {
+        val out = joinedFids(rows, groups).toMutableSet()
+        overrides.forEach { (fid, joined) -> if (joined) out.add(fid) else out.remove(fid) }
+        return out
+    }
+
+    /**
+     * 批 6 ①：页首「我的板块」以接口的行为准，叠上本地的覆盖——刚加入的当场多一个（树里的那一行，图标地址是全的），
+     * 刚退出的少一个；接口一行都没有时原来退到树里标着已加入的板块，退掉的不留。
+     */
+    fun myBoardsWith(rows: List<Board>?, groups: List<Group>, overrides: Map<Long, Boolean>): List<Board> {
+        val base = stripBoards(rows, groups).filter { overrides[it.fid] != false }
+        val tree = groups.flatMap { it.boards }
+        val have = base.map { it.fid }.toSet()
+        val added = tree.filter { overrides[it.fid] == true && it.fid !in have }
+        return base + added
+    }
+
     /** 解析 userCircleList JSON → 我的板块列表（纯函数，JVM 可测） */
     fun parseMyCircles(json: String): List<Board> {
         return try {

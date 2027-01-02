@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import io.github.deserthouse.sdgun.core.model.MutationResult
 import kotlinx.coroutines.CoroutineScope
@@ -267,7 +268,7 @@ class FakePrivacyService(
 /**
  * X1-3/A1104-F28：安全与隐私（jadx PrivacySettingActivity 同构）。状态在 [PrivacyOwner]，这里只管画：
  * 开关的位置 = 当前值；正在提交的那一项先按要去的方向显示，回来之后回到当前值（确认了是新位置，没确认是原来的位置）。
- * 改密码（RSA+短信链）不在本页——端点在册但多步链未勘定，如实不含。
+ * 改密码（批 6 ②，审查报告 §四十二）：入口一行「修改密码 ›」，面板在 [PasswordChangeSheet]（路由持有）；路由不给入口时那一行不画。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -278,6 +279,8 @@ fun SecurityPage(
     setHomeVisible: suspend (Int) -> MutationResult,
     /** 读当前的隐私设置（取用户资料）；null = 没取到 */
     loadSettings: suspend () -> PrivacySettings?,
+    /** 点「修改密码」那一行（批 6 ②）；null = 不画那一行 */
+    onOpenPassword: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val owner = remember(token) { PrivacyOwner(scope, setPrivacy, setHomeVisible, loadSettings) }
@@ -385,12 +388,28 @@ fun SecurityPage(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Text(
-                "修改账号密码需通过官方渠道（本客户端暂不支持）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 16.dp),
-            )
+            // 批 6 ②（审查报告 §四十二）：改密按官方的两步走（验证码 + 新密码），入口从一句「暂不支持」换成一行；
+            // 路由没给入口（[onOpenPassword] 为 null）时整行不画——不留一个点了没反应的行
+            if (onOpenPassword != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenPassword() }
+                        .padding(vertical = 8.dp)
+                        .testTag("security_password_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("修改密码", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "给绑定的手机号发验证码，用验证码设置新密码",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("更改 ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
     }
 }

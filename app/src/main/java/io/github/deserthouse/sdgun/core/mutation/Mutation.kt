@@ -70,6 +70,27 @@ enum class MutationKind(val url: String) {
      */
     MESSAGE_SEND("https://mag1.sdgun.net/mag/user/v1/UserNotify/userMessageSendMsg"),
 
+    /**
+     * 批 6 ①（审查报告 §三十九）：加入板块。POST 表单 circle_id = 板块树节点的 id（与发帖时的 circle_id 同一个编号，
+     * **不是**板块编号 fid；jadx JoinCircleDataView.java:85 `param("circle_id", getData().getId())`）。官方点了之后只看成功与否。
+     */
+    BOARD_JOIN("https://mag1.sdgun.net/mag/circle/v1/show/circleAttention"),
+
+    /** 批 6 ①：退出板块。POST 表单 circle_id；地址官方就是这个拼写（circleCancleAttention） */
+    BOARD_LEAVE("https://mag1.sdgun.net/mag/circle/v1/show/circleCancleAttention"),
+
+    /**
+     * 批 6 ②（审查报告 §四十二）：改密第一步——给绑定的手机号发短信验证码。POST 表单 country_code / phone
+     * （jadx ChangePasswordActivity.codeGet :388 ~ :394；区号取站点配置，配置里只有中国 86）。
+     */
+    PASSWORD_CODE_REQUEST("https://mag1.sdgun.net/mag/user/v1/User/changePswdPhoneCode"),
+
+    /**
+     * 批 6 ②：改密第二步。POST 表单 phone / password（= SdApi.encryptPassword(新密码)，与登录密码同一套）/ code
+     * （jadx ChangePasswordActivity :202 ~ :205）。成功之后官方即登出（:209 ~ :224），本端同口径。
+     */
+    PASSWORD_CHANGE("https://mag1.sdgun.net/mag/user/v5/user/changePassword"),
+
     // ── 编目区（端点形态已勘定、功能未接线）──
     // 编辑帖：POST Forum/editContent {tid, modthreadkey, title, content, fid, circle_id[, users, vest_id,
     //   classified_id, type_id]}（jadx ThreadPostActivity.toPost 编辑分支同构）；
@@ -271,8 +292,11 @@ class FakeMutationGateway(private val branch: String) : MutationGateway {
  * 假服务收到的请求留一行痕（logcat，标签 SdMutation）：装机走查据此核对页面上发出去的参数——
  * circle_id 取的是不是板块树、正文是不是内容块、附件编号对不对得上。只在调试包的假服务模式下写，
  * 不带令牌。JVM 单测里 android.util.Log 不可用，包一层 runCatching。
+ * 改密的两个种类不写（批 6 ②）：参数里有手机号、验证码和密码的密文——哪怕只是调试包，这些也不进日志；
+ * 要核那两串表单，JVM 里经记录传输看（Batch6PasswordFollowPinTest）。
  */
 fun traceFakeRequest(request: MutationRequest) {
+    if (request.kind == MutationKind.PASSWORD_CODE_REQUEST || request.kind == MutationKind.PASSWORD_CHANGE) return
     runCatching {
         android.util.Log.d("SdMutation", "fake ${request.kind}: ${request.params}")
     }

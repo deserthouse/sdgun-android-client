@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -515,12 +516,14 @@ fun FloorCard(
     onReplyToQuote: (Long) -> Unit = {},
     /** A-2（AD02）：点头像或名字，进这位作者的资料页（带作者编号） */
     onOpenUser: (Long) -> Unit = {},
+    /** 样本页给（批 6 ②）：样本的标记 */
+    modifier: Modifier = Modifier,
 ) {
     val blocks = remember(floor.pid, floor.contentHtml) {
         parseContentBlocks(floor.pid, floor.contentHtml)
     }
     val group = remember(blocks) { imageUrls(blocks) }
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Column(modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // A-2（AD02）：头像和名字都能点，进作者的资料页；没有作者编号的（匿名）不可点
             val uid = floor.authorId ?: 0L
@@ -546,6 +549,17 @@ fun FloorCard(
                     "楼主",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            // 批 6 ②（审查报告 §四十二）：站方置顶的楼层——站方把它排在第 1 页最前面、不按楼层号，这里写明它是置顶才不像是排错了；
+            // 第三色与「楼主」分开。没有的楼层不画、不留位
+            if (floor.pinned) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "置顶",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.testTag("floor_pinned"),
                 )
             }
             Spacer(Modifier.weight(1f))

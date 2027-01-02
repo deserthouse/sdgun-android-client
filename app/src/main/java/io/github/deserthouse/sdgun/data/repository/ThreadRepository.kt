@@ -67,6 +67,11 @@ object ThreadRepository {
         val videoUrl: String? = null,
         /** A-17：这一楼在第几页（commentList 的 p）。底部页码「n/N」的 n 取屏幕最上面可见楼层的页号 */
         val page: Int = 1,
+        /**
+         * 批 6 ②（审查报告 §四十二）：站方置顶的楼层（commentList 行的 is_stick）。站方把它们排在第 1 页的最前面、不按楼层号
+         * （2027-01-02 实取：`43, 705, 2, 3…`），后面的页里不重复——没有标记的话看上去就是「92 楼排在 2 楼前面」
+         */
+        val pinned: Boolean = false,
     )
 
     data class FloorsPage(
@@ -142,6 +147,7 @@ object ThreadRepository {
                     videoUrl = f.optJSONArray("videos")?.optString(0)
                         ?.takeIf { it.startsWith("http") },
                     page = page,
+                    pinned = parseFlag(f, "is_stick") == true,
                     applauded = parseApplauded(f),
                 )
             }
@@ -168,7 +174,13 @@ object ThreadRepository {
      * 只有登录了的请求的回答里才有这个键（2026-11-03 登录态的结构采样：threadView 的 data、commentList 的行、forumView 的行都有；
      * 游客的回答和夹具里没有）。值的写法没有采样到——布尔、0 / 1、「1」都认。纯函数。
      */
-    fun parseApplauded(o: JSONObject): Boolean? = when (val v = o.opt("is_applaud")) {
+    fun parseApplauded(o: JSONObject): Boolean? = parseFlag(o, "is_applaud")
+
+    /**
+     * 站方回答里一个开关键的值（纯函数；批 6 ② 从 parseApplauded 抽出来，is_stick 共用）：布尔、0 / 1、「1」/「true」都认；
+     * 没有这个键、或认不出来 = null（没说）
+     */
+    fun parseFlag(o: JSONObject, key: String): Boolean? = when (val v = o.opt(key)) {
         is Boolean -> v
         is Number -> v.toInt() != 0
         is String -> when (v.trim()) {

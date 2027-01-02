@@ -608,6 +608,43 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
     val pageScope = rememberCoroutineScope()
     val boardVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, BoardViewModel>(12) }
     val threadVms = remember { io.github.deserthouse.sdgun.core.model.PageVmStore<Long, ThreadViewModel>(6) }
+    // 批 6 ①（审查报告 §三十九）：加入 / 退出的状态与「我的板块」的行，同样提到导航图之外持有——社区页与板块页
+    // 两处共用，进帖子再回来、换页签再回来都还在；换号 / 登出跟着会话清空
+    val joinStore = remember {
+        io.github.deserthouse.sdgun.feature.community.BoardJoinStore(
+            pageScope,
+            { io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value },
+            { c -> io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.isCurrent(c) },
+        )
+    }
+    val joinSession by io.github.deserthouse.sdgun.core.session.SessionManager.store.session.collectAsState()
+    LaunchedEffect(joinSession) { joinStore.reset() }
+    // 待核对的那一句对话框开着的是哪个板块（两个路由共用一份）
+    var joinVerifyFid by remember { mutableStateOf<Long?>(null) }
+    // 点「+ 加入」/「已加入」：游客去登录页、不发请求；其余交给 joinStore（先换样子再发）。假服务模式下让 store 记着
+    // 站方确认了的那一下（合成会话重取「我的板块」时要它）
+    val joinFake = { BuildConfig.DEBUG && prefs.mutationFake.value != "off" }
+    fun joinToggle(fid: Long) {
+        val t = prefs.apiToken.value
+        if (t.isBlank()) {
+            navController.navigate("login")
+            return
+        }
+        joinStore.toggle(fid, t, mutGateway, rememberFake = joinFake())
+    }
+    // 批 6 ②（审查报告 §四十二）：主楼作者的关注——状态与写按作者编号存在导航图之外，进作者页再回来还在；换号 / 登出清空
+    val threadFollows = remember {
+        io.github.deserthouse.sdgun.feature.thread.ThreadFollowStore(
+            pageScope,
+            { io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value },
+            { c -> io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.isCurrent(c) },
+        )
+    }
+    LaunchedEffect(joinSession) { threadFollows.reset() }
+    /** 待核对的对话框开着的是哪一位作者 */
+    var followVerifyUid by remember { mutableStateOf<Long?>(null) }
+    /** 关注状态要不要重读（每次核对 +1） */
+    var followReadTick by remember { mutableIntStateOf(0) }
     // A-11：「我的回复」的分页状态也提到导航图之外——点进一条回复再返回，已加载的页和位置还在
     val repliesVms = remember {
         io.github.deserthouse.sdgun.core.model.PageVmStore<String, io.github.deserthouse.sdgun.feature.profile.MyRepliesPager>(2)
@@ -765,7 +802,7 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             }
             // 批 A2 / A-16：null = 游客（页首不显示「我的板块」）；空表 = 登录了但一个都没加入；
             // 取不到也是 null（页面退到树里标着已加入的板块，见 BoardRepository.stripBoards）
-            var myBoards by remember { mutableStateOf<List<BoardRepository.Board>?>(null) }
+            // 批 6 ①：行挪进 joinStore（板块页的加入按钮也读它）；加入 / 退出确认一次就以 refreshTick 为键重取一次
             val myToken by prefs.apiToken.collectAsState()
             val profileFake by prefs.profileFake.collectAsState()
             // 批 V2：整面的失败那一回「重试」——重跑一次取树
@@ -783,22 +820,59 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                 } else {
                     UiState.Data(tree)
                 }
-                myBoards = when {
+                if (tree.isNotEmpty()) joinStore.tree = tree
+            }
+            LaunchedEffect(myToken, profileFake, treeTick, joinStore.refreshTick) {
+                val token = myToken.ifBlank { null }
+                // 这一趟开跑时的代：回来只处理这一代之前落定的加入 / 退出
+                val forGen = joinStore.gen
+                val rows = when {
                     token == null -> null
-                    profileFake == "data" -> io.github.deserthouse.sdgun.feature.community.syntheticMyBoards()
+                    profileFake == "data" -> {
+                        // 夹具叠着本地的加入 / 退出（假服务「记得」刚做的那一下）；本地加入的板块名字从树里取，所以等树到
+                        // （取树最多十几秒；等不到就用空树——夹具里带板块编号的那一行照旧在）
+                        var waited = 0
+                        while (joinStore.tree.isEmpty() && waited < 200) {
+                            kotlinx.coroutines.delay(100)
+                            waited++
+                        }
+                        io.github.deserthouse.sdgun.feature.community.syntheticMyBoards(joinStore.fakeMemorySnapshot(), joinStore.tree)
+                    }
                     else -> BoardRepository.fetchMyCircles(token)
                 }
+                joinStore.settleRows(rows)
+                joinStore.reconcile(rows, forGen)
             }
             TabShell(activeIdx = 1, onTab = { navigateTab(it) }, onSearch = { openSearch() },
                 unreadCount = unreadCount, unreadDot = unreadDot, title = "社区") {
                 CommunityPage(
                     state = treeState,
-                    myBoards = myBoards,
+                    myBoards = joinStore.rows,
                     onOpenBoard = { fid, name ->
                         navController.navigate("board/$fid?name=${Uri.encode(name)}")
                     },
                     onRetry = { treeTick++ },
+                    // 批 6 ①：登录了而「我的板块」还没落定——先画骨架（页首那一组要在列表的第一次组合里，CommunityPage.myBoardsPending）
+                    myBoardsPending = myToken.isNotBlank() && !joinStore.rowsSettled,
+                    join = joinStore,
+                    onJoinToggle = { fid -> joinToggle(fid) },
+                    onJoinVerify = { fid -> joinVerifyFid = fid },
                     modifier = Modifier.fillMaxSize(),
+                )
+            }
+            // 待核对的对话框：开着的那一块板不再是「待核对」了（重取回来了）就收起
+            LaunchedEffect(joinVerifyFid, joinStore.refreshTick) {
+                val vf = joinVerifyFid ?: return@LaunchedEffect
+                if (joinStore.write(vf) !is io.github.deserthouse.sdgun.feature.community.JoinWrite.Verify) joinVerifyFid = null
+            }
+            val joinVerify = joinVerifyFid?.let { vf ->
+                joinStore.write(vf) as? io.github.deserthouse.sdgun.feature.community.JoinWrite.Verify
+            }
+            if (joinVerify != null) {
+                io.github.deserthouse.sdgun.feature.community.JoinVerifyDialog(
+                    write = joinVerify,
+                    onRefetch = { joinStore.requestRefresh() },
+                    onDismiss = { joinVerifyFid = null },
                 )
             }
         }
@@ -837,6 +911,39 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                     if (BuildConfig.DEBUG && postFake != "off") FakeMutationGateway(postFake)
                     else HttpMutationGateway()
                 val postScope = rememberCoroutineScope()
+                // ── 批 6 ①（审查报告 §三十九）：加入 / 退出（顶栏的按钮）。编号从板块树里取（与发帖同一个来源，游客也取得到）；
+                // 登录了而「我的板块」还没取过（没进过社区页就到了这里，或者刚在社区页加入过——以 refreshTick 为键）就取一次 ──
+                val joinProfileFake by prefs.profileFake.collectAsState()
+                var joinCircleId by remember(fid) { mutableStateOf<Long?>(null) }
+                LaunchedEffect(fid, postToken, joinProfileFake, joinStore.refreshTick) {
+                    val tree = BoardRepository.fetchTreeCached().ifEmpty { BoardRepository.fetchTree() }
+                    if (tree.isNotEmpty()) joinStore.tree = tree
+                    joinCircleId = BoardRepository.circleIdFor(tree, fid)
+                    if (postToken.isBlank()) return@LaunchedEffect
+                    val forGen = joinStore.gen
+                    val rows = if (joinProfileFake == "data") {
+                        io.github.deserthouse.sdgun.feature.community.syntheticMyBoards(joinStore.fakeMemorySnapshot(), joinStore.tree)
+                    } else {
+                        BoardRepository.fetchMyCircles(postToken)
+                    }
+                    joinStore.settleRows(rows)
+                    joinStore.reconcile(rows, forGen)
+                }
+                // 待核对的对话框：开着的那一块板不再是「待核对」了（重取回来了）就收起
+                LaunchedEffect(joinVerifyFid, joinStore.refreshTick) {
+                    val vf = joinVerifyFid ?: return@LaunchedEffect
+                    if (joinStore.write(vf) !is io.github.deserthouse.sdgun.feature.community.JoinWrite.Verify) joinVerifyFid = null
+                }
+                val joinVerify = joinVerifyFid?.let { vf ->
+                    joinStore.write(vf) as? io.github.deserthouse.sdgun.feature.community.JoinWrite.Verify
+                }
+                if (joinVerify != null) {
+                    io.github.deserthouse.sdgun.feature.community.JoinVerifyDialog(
+                        write = joinVerify,
+                        onRefetch = { joinStore.requestRefresh() },
+                        onDismiss = { joinVerifyFid = null },
+                    )
+                }
                 // 面板开没开随返回栈保存（2026-12-10，独立复审 R7-05）：游客在面板里点「去登录」，登录完回到这一页时
                 // 面板重新打开，内容是刚转给这个账号的草稿（原来面板关着，草稿按所有者存、登完就读不回了）
                 var postOpen by androidx.compose.runtime.saveable.rememberSaveable(fid) {
@@ -977,6 +1084,15 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
                         }
                         postOpen = true
                     },
+                    // 批 6 ①：顶栏的加入 / 退出。游客照画（点了去登录页）；登录了而树里没有这个板块（拿不到编号）不画
+                    join = if (postToken.isBlank() || joinCircleId != null) {
+                        io.github.deserthouse.sdgun.feature.community.JoinControl(
+                            joined = joinStore.displayJoined(fid),
+                            write = joinStore.write(fid),
+                            onToggle = { joinToggle(fid) },
+                            onVerify = { joinVerifyFid = fid },
+                        )
+                    } else null,
                 )
                 if (postShowPicker) {
                     UserPickerSheet(
@@ -1186,6 +1302,33 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
             val tvm = threadVms.getOrCreate(tid) { ThreadViewModel(pageScope) }
             val opState = tvm.opState
             val floorsState = tvm.floorsState
+            // 批 6 ②（审查报告 §四十二）：主楼作者的关注。登录了、作者不是本人 → 读一次 relation_status（getUserInfo，与个人页同路）；
+            // 合成会话（合成个人数据开着）不碰真接口：读假服务记得的那一份，没记过 = 没关注。
+            // 读到的以站方为准（settleRead 只处理这一趟开跑之前落定的）；核对 = followReadTick + 1 重读，不重发
+            val followProfileFake by prefs.profileFake.collectAsState()
+            val followOp = (opState as? UiState.Data<*>)?.value as? ThreadRepository.ThreadOP
+            val followAuthorId = followOp?.authorId ?: 0L
+            LaunchedEffect(followAuthorId, mutToken, mutUserId, followReadTick, followProfileFake) {
+                if (!io.github.deserthouse.sdgun.feature.thread.ThreadFollowLogic
+                        .shouldRead(mutToken.isNotBlank(), followAuthorId, mutUserId)
+                ) return@LaunchedEffect
+                val forGen = threadFollows.gen
+                val following: Boolean? = if (followProfileFake == "data") {
+                    threadFollows.fakeMemoryOf(followAuthorId) ?: false
+                } else {
+                    when (val r = io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                        .fetchMyInfo(mutToken, followAuthorId)) {
+                        is io.github.deserthouse.sdgun.data.repository.ProfileRepository.PrivateResult.Ok ->
+                            r.value.relationStatus?.let { it == 1 }
+                        else -> null
+                    }
+                }
+                threadFollows.settleRead(followAuthorId, following, forGen)
+            }
+            fun doFollowToggle() {
+                if (mutToken.isBlank()) { navigateTab(3); return }
+                threadFollows.toggle(followAuthorId, mutToken, mutGateway, rememberFake = joinFake())
+            }
             // 批 F（独立复审 R2-05 / R7-10）：赞过没有——站方说了听站方的（is_applaud，登录了的回答里才有），没说听记下来的
             // （WriteMemory，按账号）。每拿到一批（主楼、每一页楼层）对一遍；请求在途的那一下不动。
             // 判法是纯函数 WriteMemory.reconcile，这里只接线
@@ -1415,6 +1558,18 @@ onReplyToQuote = { pid -> openReply(pid) },
                         }
                     }
                 },
+                // 批 6 ②：登录了、作者不是本人、关注状态读到了才给按钮（判法 ThreadFollowLogic.shows，纯函数）
+                follow = if (io.github.deserthouse.sdgun.feature.thread.ThreadFollowLogic.shows(
+                        mutToken.isNotBlank(), followAuthorId, mutUserId, threadFollows.state(followAuthorId),
+                    )
+                ) {
+                    io.github.deserthouse.sdgun.feature.thread.FollowControl(
+                        following = threadFollows.state(followAuthorId)?.following == true,
+                        write = threadFollows.write(followAuthorId),
+                        onToggle = { doFollowToggle() },
+                        onVerify = { followVerifyUid = followAuthorId },
+                    )
+                } else null,
             )
             // Q1 / A-20：这条定位请求绑在本栈项上、本栈项还没处理过——楼层到了就定位一次。
             // 帖子已在栈顶时再来一条深链，栈项对象被就地换掉、这段内容销毁重建：请求是新的序号，照常定位；
@@ -1448,6 +1603,26 @@ onReplyToQuote = { pid -> openReply(pid) },
                         androidx.compose.material3.TextButton(onClick = {
                             collectVerifyDialog = false
                         }) { Text("取消") }
+                    },
+                )
+            }
+            // 批 6 ②（审查报告 §四十二）：关注的「结果待确认」——核对 = 重读一次以站方为准（followReadTick + 1），不重发；
+            // 重读回来、写不再是「待核对」，这个对话框自己收
+            if (followVerifyUid == followAuthorId &&
+                threadFollows.write(followAuthorId) is io.github.deserthouse.sdgun.feature.thread.FollowWrite.Verify
+            ) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { followVerifyUid = null },
+                    title = { Text(io.github.deserthouse.sdgun.feature.thread.ThreadFollowLogic.VERIFY_TITLE) },
+                    text = { Text(io.github.deserthouse.sdgun.feature.thread.ThreadFollowLogic.VERIFY_TEXT) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            followVerifyUid = null
+                            followReadTick++
+                        }) { Text(io.github.deserthouse.sdgun.feature.thread.ThreadFollowLogic.VERIFY_CONFIRM) }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { followVerifyUid = null }) { Text("取消") }
                     },
                 )
             }
@@ -2801,6 +2976,36 @@ onReplyToQuote = { pid -> openReply(pid) },
             val secProfileFake by prefs.profileFake.collectAsState()
             val secFake =
                 secFakeService?.takeIf { secMutationFake != "off" || secProfileFake != "off" }
+            // 批 6 ②（审查报告 §四十二）：修改密码面板开没开、它的状态所有者（跟着一次打开；关掉就丢）
+            val secScope = rememberCoroutineScope()
+            var pwdOpen by remember { mutableStateOf(false) }
+            var pwdOwner by remember {
+                mutableStateOf<io.github.deserthouse.sdgun.feature.account.PasswordOwner?>(null)
+            }
+            fun openPassword() {
+                val owner = io.github.deserthouse.sdgun.feature.account.PasswordOwner(
+                    scope = secScope,
+                    send = { req ->
+                        val cap = io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value
+                        io.github.deserthouse.sdgun.core.mutation.MutationRunner.submit(
+                            req, mutGateway, cap,
+                            { c -> io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.isCurrent(c) },
+                        )
+                    },
+                    encrypt = { io.github.deserthouse.sdgun.core.network.SdApi.encryptPassword(it) },
+                )
+                pwdOwner = owner
+                pwdOpen = true
+                // 手机号：假服务 / 合成数据下给一个明显是假的；真账号取用户资料里的（getUserInfo 的 phone）
+                owner.load {
+                    if (secFake != null) "13800001234"
+                    else when (val r = io.github.deserthouse.sdgun.data.repository.ProfileRepository
+                        .fetchMyInfo(secToken, secUserId)) {
+                        is io.github.deserthouse.sdgun.data.repository.ProfileRepository.PrivateResult.Ok -> r.value.phone
+                        else -> null
+                    }
+                }
+            }
             io.github.deserthouse.sdgun.feature.account.SecurityPage(
                 onBack = { navController.popBackStack() },
                 token = secToken,
@@ -2831,7 +3036,26 @@ onReplyToQuote = { pid -> openReply(pid) },
                         }
                     }
                 },
+                // 批 6 ②（审查报告 §四十二）：修改密码。状态所有者跟着面板的一次打开（关掉再开从头来）；
+                // 发请求经导航图级的网关（假服务模式走假服务），新密码用 SdApi.encryptPassword 加密（与登录同一套）
+                onOpenPassword = { openPassword() },
             )
+            if (pwdOpen) {
+                pwdOwner?.let { owner ->
+                    io.github.deserthouse.sdgun.feature.account.PasswordChangeSheet(
+                        owner = owner,
+                        token = secToken,
+                        onDismiss = { pwdOpen = false; pwdOwner = null },
+                        // 改成了（官方：改完即登出）、「结果未知」下点了「去重新登录」：登出、回「我的」页。
+                        // 回「我的」用弹栈不用 navigateTab：底栏那一套会按页签恢复上次的栈（我的 → 设置 → 安全与隐私），
+                        // 人又被放回这一页（2027-01-02 上机 av31 C9 抓到）；这一页不在「我的」的栈上时才退回 navigateTab
+                        onDone = {
+                            pwdOpen = false; pwdOwner = null; signOut()
+                            if (!navController.popBackStack("profile", inclusive = false)) navigateTab(3)
+                        },
+                    )
+                }
+            }
         }
         composable("login") {
             LoginScreen(

@@ -111,6 +111,11 @@ fun BoardPage(
     appendError: String? = null,
     /** 首页被整个换掉的次数（BoardViewModel.firstPageGen）：停在最上面时，换了首页就从新的第一行看 */
     firstPageGen: Int = 0,
+    /**
+     * 批 6 ①（审查报告 §三十九 39.2）：加入 / 退出的按钮，在页头（顶栏的动作位——安卓的「发帖」是右下角的浮动按钮，
+     * 不在顶栏）。null = 不画（拿不到板块树里的编号时）。驳回的理由写在筛选条上面一行。
+     */
+    join: JoinControl? = null,
     modifier: Modifier = Modifier,
 ) {
     // B1-2：顶栏随滚动收起（enterAlways）——列表回顶不遮挡（M3 列表页范式）
@@ -181,7 +186,12 @@ fun BoardPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                actions = {},  // WP2-A/V02：投稿动作唯一化（FAB 保留，顶栏入口退役）
+                // WP2-A/V02：投稿动作唯一化（FAB 保留，顶栏入口退役）；批 6 ①：顶栏的动作位给加入 / 退出
+                actions = {
+                    if (join != null) {
+                        JoinButton(join.joined, join.write, join.onToggle, join.onVerify)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
@@ -208,6 +218,15 @@ fun BoardPage(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            // 批 6 ①：加入 / 退出被驳回的那一句（顶栏里放不下），写在筛选条上面
+            (join?.write as? JoinWrite.Rejected)?.let { rejected ->
+                Text(
+                    BoardJoinLogic.failText(rejected),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             val m = meta
             if (m != null && (m.orders.isNotEmpty() || m.threadTypes.isNotEmpty())) {
                 BoardFilterBar(

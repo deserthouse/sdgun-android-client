@@ -32,6 +32,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -155,6 +157,8 @@ fun ThreadPage(
     onOpenUser: (Long) -> Unit = {},
     /** A-07：点主楼头的板块名，进这个帖子所在的板块 */
     onOpenBoard: (fid: Long, name: String) -> Unit = { _, _ -> },
+    /** 批 6 ②（审查报告 §四十二）：主楼作者的关注按钮；null = 不画（游客 / 本人 / 状态没读到） */
+    follow: FollowControl? = null,
     modifier: Modifier = Modifier,
 ) {
     // 图片查看器自持（A70-04）：任何内容图点击即开，关闭/Back 都回原位。
@@ -396,6 +400,7 @@ fun ThreadPage(
                             collectPhase = collectState.phase,
                             onOpenUser = onOpenUser,
                             onOpenBoard = onOpenBoard,
+                            follow = follow,
                         )
                     }
                     // A0-5：文字与表情合成段落行内排，其余块各自渲染
@@ -595,8 +600,13 @@ internal fun OpHeader(
     collectPhase: WriteUiPhase,
     onOpenUser: (Long) -> Unit = {},
     onOpenBoard: (fid: Long, name: String) -> Unit = { _, _ -> },
+    /** 批 6 ②（审查报告 §四十二）：主楼作者行的关注按钮；null = 不画 */
+    follow: FollowControl? = null,
+    /** 样本页给（批 6 ②）：样本的标记。同一个节点上两个 testTag 是**外层的赢**（2027-01-02 上机量的：op_header 写在前、样本的标记
+     *  接在它后面时，四个样本的 resource-id 都是 op_header，样本页按标记翻不到）——所以样本的标记排在 op_header 前面 */
+    modifier: Modifier = Modifier,
 ) {
-    Column(Modifier.padding(16.dp).testTag("op_header")) {
+    Column(modifier.padding(16.dp).testTag("op_header")) {
         // 批 V2（A3）：主楼标题 24 / 32（原 titleLarge 22 / 28）
         Text(op.title, style = MaterialTheme.typography.headlineSmall)
         // A-07：标题下面是所在板块的名字，点一下进板块（官方在这一行放「板块名 + 阅读数」）；
@@ -645,9 +655,29 @@ internal fun OpHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            // 批 6 ②：关注按钮在作者行最右边（登录了、作者不是本人、状态读到了才画——路由判）。
+            // 能不能点写在这个按钮自己身上；点了「待核对」出的对话框在路由里
+            if (follow != null) {
+                Spacer(Modifier.width(8.dp))
+                val tap = ThreadFollowLogic.tap(follow.write)
+                androidx.compose.material3.TextButton(
+                    onClick = { if (tap == ThreadFollowLogic.Tap.VERIFY) follow.onVerify() else follow.onToggle() },
+                    enabled = tap != ThreadFollowLogic.Tap.NONE,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .height(36.dp)
+                        .testTag("op_follow")
+                        .semantics { contentDescription = if (follow.following) "已关注，点此取消" else "关注" },
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                        contentColor = if (follow.following) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.primary,
+                    ),
+                ) { Text(ThreadFollowLogic.label(FollowState(follow.following), follow.write)) }
+            }
         }
         // 批 V2（A3）：赞与收藏的按钮挪走之后，「进行中 / 失败 / 待核对」那几句在这里接着说；平时什么都不写
-        opWriteStatus(applaudPhase, collectPhase)?.let {
+        // （批 6 ②：关注的那一句也在这一行）
+        opWriteStatus(applaudPhase, collectPhase, follow?.let { ThreadFollowLogic.statusText(it.write) })?.let {
             Text(
                 it,
                 style = MaterialTheme.typography.labelMedium,
