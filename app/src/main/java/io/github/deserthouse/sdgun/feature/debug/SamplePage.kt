@@ -275,6 +275,62 @@ fun SamplePage(modifier: Modifier = Modifier) {
             }
         }
 
+        // ── 批 6 ④（审查报告 §四十三）：他人主页头部的拉黑按钮、黑名单页的行与空态 ──
+        item(key = "h_block") { SampleHeading("拉黑与黑名单", "heading_block") }
+        item(key = "user_block") {
+            Sample("他人主页头部：关注按钮右边的拉黑——没拉黑 / 已拉黑（刚做成，带着站方的那句）/ 在途 / 待核对 / 驳回（理由写在下面）", "user_block") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    val blocked = listOf(false, true, true, false, false)
+                    val writes = listOf(
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Idle,
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Idle,
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Submitting,
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Verify,
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Rejected(false, "假服务：权限不足（模拟）"),
+                    )
+                    val notices = listOf(null, io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.ADDED_NOTICE, null, null, null)
+                    listOf("没拉黑", "已拉黑", "在途", "待核对", "驳回").forEachIndexed { index, name ->
+                        Row(
+                            Modifier.fillMaxWidth().testTag("sample_user_block_$index"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Button(onClick = {}, enabled = false) {
+                                Text(if (index == 1) "取消关注" else "关注")
+                            }
+                            Spacer(Modifier.weight(1f))
+                            io.github.deserthouse.sdgun.feature.profile.UserBlockButtons(
+                                io.github.deserthouse.sdgun.feature.profile.BlockControl(
+                                    blocked[index], writes[index], {}, notices[index],
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "blacklist_rows") {
+            Sample("黑名单页：一行普通、一行驳回（理由写在行下面）；空态", "blacklist_rows") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistRowContent(
+                        io.github.deserthouse.sdgun.data.repository.ProfileRepository.PersonItem(
+                            9001, "样本用户甲", io.github.deserthouse.sdgun.core.image.SampleImages.SCHEME + "avatar/1", null),
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Idle, {}, {},
+                        modifier = Modifier.testTag("sample_blacklist_row_0"),
+                    )
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistRowContent(
+                        io.github.deserthouse.sdgun.data.repository.ProfileRepository.PersonItem(
+                            9002, "样本用户乙", io.github.deserthouse.sdgun.core.image.SampleImages.SCHEME + "avatar/2", null),
+                        io.github.deserthouse.sdgun.feature.profile.BlockWrite.Rejected(true, "假服务：权限不足（模拟）"), {}, {},
+                        modifier = Modifier.testTag("sample_blacklist_row_1"),
+                    )
+                    StateFace(
+                        StateKind.EMPTY, io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.EMPTY_TEXT,
+                        modifier = Modifier.testTag("sample_blacklist_empty"),
+                    )
+                }
+            }
+        }
+
         item(key = "h_thread") { SampleHeading("帖子页首屏", "heading_thread") }
         item(key = "thread_top") {
             Sample("顶栏（主楼还在屏上）：版块名 · 收藏 · 更多", "thread_top") {

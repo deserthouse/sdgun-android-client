@@ -281,6 +281,8 @@ fun SecurityPage(
     loadSettings: suspend () -> PrivacySettings?,
     /** 点「修改密码」那一行（批 6 ②）；null = 不画那一行 */
     onOpenPassword: (() -> Unit)? = null,
+    /** 点「黑名单」那一行（批 6 ④，审查报告 §四十三）；null = 不画那一行 */
+    onOpenBlacklist: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val owner = remember(token) { PrivacyOwner(scope, setPrivacy, setHomeVisible, loadSettings) }
@@ -408,6 +410,28 @@ fun SecurityPage(
                         )
                     }
                     Text("更改 ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            // 批 6 ④（审查报告 §四十三）：黑名单的入口。官方从隐私设置进——安卓的隐私设置就在这一页，入口放在末尾；
+            // 游客点了照旧进黑名单页（那一页上是「需要登录」）；路由没给入口时整行不画
+            if (onOpenBlacklist != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenBlacklist() }
+                        .padding(vertical = 8.dp)
+                        .testTag("security_blacklist_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("黑名单", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "拉黑过的用户在这里，可以解除",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text("查看 ›", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

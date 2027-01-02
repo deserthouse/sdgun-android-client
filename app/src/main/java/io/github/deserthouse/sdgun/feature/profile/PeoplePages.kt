@@ -412,6 +412,8 @@ fun UserProfilePage(
     counts: ProfileRepository.UserCounts? = null,
     /** A0-6：游客的出路——用内置网页容器看论坛的公开个人空间（游客读得到） */
     onOpenWebProfile: (() -> Unit)? = null,
+    /** 批 6 ④（审查报告 §四十三）：拉黑——关注按钮右边的那个按钮；null = 不画（游客、本人、名单没读到） */
+    block: BlockControl? = null,
 ) {
     Scaffold(
         topBar = {
@@ -527,26 +529,40 @@ fun UserProfilePage(
                         }
                         // Q2：关注 toggle（S03 同款相位纪律：Pending 禁点；Failed 显错不翻状态；
                         // Unknown→Verify 由调用方核对对话框把关后重发）
+                        // 批 6 ④：拉黑的按钮画在同一行的右边（[block]；它自己的一行理由 / 那一句画在这一行下面）。
+                        // 关注不画的时候（响应没带 relation_status）拉黑照画——两样各看各的前提
                         item(key = "follow") {
-                            if (following != null && onFollowToggle != null) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Button(
-                                        onClick = onFollowToggle,
-                                        enabled = followState.phase != WriteUiPhase.Pending,
-                                    ) {
-                                        Text(
-                                            when (followState.phase) {
-                                                WriteUiPhase.Pending -> "…"
-                                                else -> if (following) "取消关注" else "关注"
-                                            },
-                                        )
+                            val followShown = following != null && onFollowToggle != null
+                            if (followShown || block != null) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    if (followShown) {
+                                        Button(
+                                            onClick = onFollowToggle!!,
+                                            enabled = followState.phase != WriteUiPhase.Pending,
+                                        ) {
+                                            Text(
+                                                when (followState.phase) {
+                                                    WriteUiPhase.Pending -> "…"
+                                                    else -> if (following!!) "取消关注" else "关注"
+                                                },
+                                            )
+                                        }
+                                        followState.reason?.let {
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                it,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                // 理由只占它要的宽度：右边还有拉黑的按钮时让得出地方
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                        }
+                                        if (followState.reason == null && block != null) Spacer(Modifier.weight(1f))
                                     }
-                                    followState.reason?.let {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
+                                    block?.let {
+                                        UserBlockButtons(
                                             it,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = if (followShown) Modifier else Modifier.fillMaxWidth(),
                                         )
                                     }
                                 }

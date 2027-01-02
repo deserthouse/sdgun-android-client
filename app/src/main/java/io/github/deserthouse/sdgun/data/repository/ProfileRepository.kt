@@ -695,6 +695,16 @@ object ProfileRepository {
             PrivateResult.Ok(rows)
         }
 
+    /** 批 6 ④：黑名单整份（成功信封带 list——空数组也是取到了；没有 list / success:false = Failed，不当成空） */
+    suspend fun fetchBlacks(token: String, page: Int = 1, step: Int = BLACKS_STEP): PrivateResult<List<PersonItem>> =
+        withContext(Dispatchers.IO) {
+            if (token.isBlank()) return@withContext PrivateResult.Failed
+            val body = get("$BLACKS?p=$page&step=$step", token) ?: return@withContext PrivateResult.Failed
+            if (isAuthRejected(body)) return@withContext PrivateResult.AuthExpired
+            val rows = parsePeople(body) ?: return@withContext PrivateResult.Failed
+            PrivateResult.Ok(rows)
+        }
+
     suspend fun fetchMessageGroups(token: String): PrivateResult<List<MessageGroup>> =
         withContext(Dispatchers.IO) {
             val body = get(MESSAGE_GROUP, token) ?: return@withContext PrivateResult.Failed
@@ -727,6 +737,9 @@ object ProfileRepository {
 
     /** 「我的回复」（jadx API.User.replyList；行形态 = 2026-12-05 只读探针实测） */
     const val MY_REPLIES = "https://mag1.sdgun.net/mag/user/v1/User/userReplyList"
+    /** 批 6 ④：黑名单，整份取（官方 BlackListActivity 同款 p=1、step=1000；行 = user_id / name / head，parsePeople 认这三个键） */
+    const val BLACKS = "https://mag1.sdgun.net/mag/user/v1/User/blacks"
+    const val BLACKS_STEP = 1000
     const val UPDATE_USER = "https://mag1.sdgun.net/mag/user/v4/User/updateUser"
     const val CHANGE_HEAD = "https://mag1.sdgun.net/mag/user/v1/user/changUserHead"
 

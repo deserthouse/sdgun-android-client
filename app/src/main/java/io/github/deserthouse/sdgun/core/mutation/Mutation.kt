@@ -91,6 +91,15 @@ enum class MutationKind(val url: String) {
      */
     PASSWORD_CHANGE("https://mag1.sdgun.net/mag/user/v5/user/changePassword"),
 
+    /**
+     * 批 6 ④（审查报告 §四十一 / §四十三）：拉黑。POST 表单 black_id（jadx UserHomeActivity 的「拉黑」→ UserBlackListDataView；
+     * 地址按名单页那一处的大小写 `…/User/blackAdd`——聊天面板里那一处写成小写 user，API 表里两条都有）。
+     */
+    BLOCK_ADD("https://mag1.sdgun.net/mag/user/v1/User/blackAdd"),
+
+    /** 批 6 ④：解除拉黑。POST 表单 black_id（jadx BlackListActivity 的「解除拉黑」） */
+    BLOCK_REMOVE("https://mag1.sdgun.net/mag/user/v1/User/blackDelete"),
+
     // ── 编目区（端点形态已勘定、功能未接线）──
     // 编辑帖：POST Forum/editContent {tid, modthreadkey, title, content, fid, circle_id[, users, vest_id,
     //   classified_id, type_id]}（jadx ThreadPostActivity.toPost 编辑分支同构）；

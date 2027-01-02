@@ -641,6 +641,16 @@ private fun AppRoot(prefs: AppPrefs, state: WebState, webView: WebView) {
         )
     }
     LaunchedEffect(joinSession) { threadFollows.reset() }
+    // 批 6 ④（审查报告 §四十三）：黑名单——名单与写同样提到导航图之外持有：他人主页的「拉黑 / 已拉黑」与黑名单页两处共用，
+    // 进谁的主页都知道在不在名单里；换号 / 登出清空
+    val blacklist = remember {
+        io.github.deserthouse.sdgun.feature.profile.BlacklistStore(
+            pageScope,
+            { io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.value },
+            { c -> io.github.deserthouse.sdgun.core.session.SessionManager.store.epoch.isCurrent(c) },
+        )
+    }
+    LaunchedEffect(joinSession) { blacklist.reset() }
     /** 待核对的对话框开着的是哪一位作者 */
     var followVerifyUid by remember { mutableStateOf<Long?>(null) }
     /** 关注状态要不要重读（每次核对 +1） */
@@ -2743,6 +2753,40 @@ onReplyToQuote = { pid -> openReply(pid) },
             LaunchedEffect(uid, userToken, userRetry) {
                 userCounts = ProfileRepository.fetchUserCounts(userToken, uid)
             }
+            // 批 6 ④（审查报告 §四十三）：拉黑。名单登录之后第一次用到时取一次（合成会话读假服务记得的那一份，不碰真接口）；
+            // 按钮登录了、不是本人、名单读到了才画；点了：出确认框 / 去黑名单页 / 待核对的对话框
+            val userMutationFake by prefs.mutationFake.collectAsState()
+            val userMyUid by prefs.apiUserId.collectAsState()
+            val blockSynthetic = BuildConfig.DEBUG && (userFake == "data" || userMutationFake != "off")
+            LaunchedEffect(uid, userToken, blockSynthetic) {
+                if (userToken.isNotBlank() && uid > 0) blacklist.ensureLoaded(userToken, blockSynthetic)
+            }
+            var blockConfirm by remember(uid) { mutableStateOf(false) }
+            var blockVerify by remember(uid) { mutableStateOf(false) }
+            val userProfileNow = (userState as? UiState.Data<*>)?.value as? ProfileRepository.UserProfile
+            val blockBlocked = blacklist.blocked(uid)
+            val blockShown = io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.showsButton(
+                userToken.isNotBlank(), uid, userMyUid, blacklist.loaded,
+            )
+            fun doBlockTap() {
+                when (io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.tap(
+                    blockBlocked == true, blacklist.write(uid),
+                )) {
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.Tap.CONFIRM_ADD -> blockConfirm = true
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.Tap.OPEN_LIST ->
+                        navController.navigate("blacklist")
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.Tap.VERIFY -> blockVerify = true
+                    io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.Tap.NONE -> {}
+                }
+            }
+            // 拉黑的那一行带着这个人主页上的名字与头像：名单页画它
+            fun doBlockAdd() {
+                val p = userProfileNow ?: return
+                blacklist.add(
+                    ProfileRepository.PersonItem(uid, p.name, p.head, null), userToken, mutGateway,
+                    rememberFake = joinFake(),
+                )
+            }
             io.github.deserthouse.sdgun.feature.profile.UserProfilePage(
                 uid = uid,
                 state = userState,
@@ -2769,6 +2813,12 @@ onReplyToQuote = { pid -> openReply(pid) },
                     ProfileRepository.UserThreadRow(1505390L, "（合成）【2023】SDGun 社区引导入门总集引导帖", "0", "0", ""),
                     ProfileRepository.UserThreadRow(135639L, "（合成）带三张老图的帖子", "0", "0", ""),
                 ) else null,
+                block = if (blockShown) io.github.deserthouse.sdgun.feature.profile.BlockControl(
+                    blocked = blockBlocked == true,
+                    write = blacklist.write(uid),
+                    onTap = { doBlockTap() },
+                    notice = blacklist.noticeFor(uid),
+                ) else null,
             )
             if (followVerify) {
                 androidx.compose.material3.AlertDialog(
@@ -2787,6 +2837,20 @@ onReplyToQuote = { pid -> openReply(pid) },
                             followVerify = false
                         }) { Text("取消") }
                     },
+                )
+            }
+            // 批 6 ④：拉黑的确认框（官方那两句）与结果待确认的对话框（核对 = 重读名单，不重发）
+            if (blockConfirm) {
+                io.github.deserthouse.sdgun.feature.profile.BlockAddDialog(
+                    onConfirm = { blockConfirm = false; doBlockAdd() },
+                    onDismiss = { blockConfirm = false },
+                )
+            }
+            if (blockVerify) {
+                io.github.deserthouse.sdgun.feature.profile.BlockVerifyDialog(
+                    blocked = blockBlocked == true,
+                    onReread = { blockVerify = false; blacklist.load(userToken, blockSynthetic) },
+                    onDismiss = { blockVerify = false },
                 )
             }
         }
@@ -3039,6 +3103,8 @@ onReplyToQuote = { pid -> openReply(pid) },
                 // 批 6 ②（审查报告 §四十二）：修改密码。状态所有者跟着面板的一次打开（关掉再开从头来）；
                 // 发请求经导航图级的网关（假服务模式走假服务），新密码用 SdApi.encryptPassword 加密（与登录同一套）
                 onOpenPassword = { openPassword() },
+                // 批 6 ④（审查报告 §四十三）：黑名单的入口（官方从隐私设置进——安卓的隐私设置就在这一页）
+                onOpenBlacklist = { navController.navigate("blacklist") },
             )
             if (pwdOpen) {
                 pwdOwner?.let { owner ->
@@ -3055,6 +3121,57 @@ onReplyToQuote = { pid -> openReply(pid) },
                         },
                     )
                 }
+            }
+        }
+        // ── 批 6 ④（审查报告 §四十三）：黑名单页。每次进来重取一次（名单短），「待核对」的核对也走它；写经导航图级的网关 ──
+        composable("blacklist") {
+            val blToken by prefs.apiToken.collectAsState()
+            val blProfileFake by prefs.profileFake.collectAsState()
+            val blMutationFake by prefs.mutationFake.collectAsState()
+            // 合成会话（合成个人数据或写操作假服务任一打开）下名单读假服务记得的那一份，不碰真接口
+            val blSynthetic = BuildConfig.DEBUG && (blProfileFake == "data" || blMutationFake != "off")
+            fun blReload() {
+                if (blToken.isNotBlank()) blacklist.load(blToken, synthetic = blSynthetic)
+            }
+            LaunchedEffect(blToken, blProfileFake, blMutationFake) { blReload() }
+            /** 解除的确认框开着的是哪一行；待核对的对话框开着的是哪一位 */
+            var blRemove by remember { mutableStateOf<ProfileRepository.PersonItem?>(null) }
+            var blVerify by remember { mutableStateOf<Long?>(null) }
+            io.github.deserthouse.sdgun.feature.profile.BlacklistPage(
+                rows = blacklist.rows(),
+                writeOf = { blacklist.write(it) },
+                loading = blacklist.loading,
+                failed = blacklist.failed,
+                loaded = blacklist.loaded,
+                loggedIn = blToken.isNotBlank(),
+                notice = blacklist.removalNotice(),
+                onBack = { navController.popBackStack() },
+                onRetry = { blReload() },
+                onLogin = { navController.navigate("login") },
+                onOpenUser = { id -> navController.navigate("user/$id") },
+                onRemove = { row ->
+                    when (io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.rowTap(blacklist.write(row.userId))) {
+                        io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.RowTap.CONFIRM_REMOVE -> blRemove = row
+                        io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.RowTap.VERIFY -> blVerify = row.userId
+                        io.github.deserthouse.sdgun.feature.profile.BlacklistLogic.RowTap.NONE -> {}
+                    }
+                },
+            )
+            blRemove?.let { row ->
+                io.github.deserthouse.sdgun.feature.profile.BlockRemoveDialog(
+                    onConfirm = {
+                        blRemove = null
+                        blacklist.remove(row.userId, blToken, mutGateway, rememberFake = joinFake())
+                    },
+                    onDismiss = { blRemove = null },
+                )
+            }
+            blVerify?.let { id ->
+                io.github.deserthouse.sdgun.feature.profile.BlockVerifyDialog(
+                    blocked = blacklist.blocked(id) == true,
+                    onReread = { blVerify = null; blReload() },
+                    onDismiss = { blVerify = null },
+                )
             }
         }
         composable("login") {
